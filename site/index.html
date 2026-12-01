@@ -1,0 +1,377 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>pippin: macOS High-Performance Screen Sharing on Linux</title>
+<meta name="description" content="A native Rust client that brings macOS High-Performance Screen Sharing to Linux. HEVC 4:4:4 video, system audio, GPU decoding, two-way clipboard.">
+<link rel="icon" href="pippin.svg" type="image/svg+xml">
+<style>
+  :root {
+    --ink: #1f262f;
+    --slate: #2b3440;
+    --paper: #f6faf2;
+    --screen: #e9f3e1;
+    --apple: #7fb239;
+    --leaf: #4e8a2a;
+    --stem: #5a3a1e;
+    --muted: #5b6673;
+    --line: #d6e2cc;
+    --code-bg: #1c232c;
+    --code-ink: #e6eef0;
+    --radius: 12px;
+    --mono: ui-monospace, "JetBrains Mono", "Fira Code", Menlo, Consolas, monospace;
+    --sans: system-ui, -apple-system, "Segoe UI", "Inter", Roboto, sans-serif;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --ink: #e6ede0;
+      --paper: #14191f;
+      --screen: #1c242c;
+      --muted: #9aa6b2;
+      --line: #2c3742;
+      --code-bg: #0e1217;
+    }
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0;
+    font: 17px/1.6 var(--sans);
+    color: var(--ink);
+    background: var(--paper);
+    -webkit-font-smoothing: antialiased;
+  }
+  a { color: var(--leaf); text-underline-offset: 3px; }
+  @media (prefers-color-scheme: dark) { a { color: var(--apple); } }
+  code { font-family: var(--mono); font-size: .9em; }
+  :not(pre) > code {
+    background: color-mix(in srgb, var(--apple) 14%, transparent);
+    padding: .1em .35em; border-radius: 5px;
+  }
+  .wrap { max-width: 1040px; margin: 0 auto; padding: 0 24px; }
+
+  /* Nav */
+  nav {
+    position: sticky; top: 0; z-index: 10;
+    backdrop-filter: blur(10px);
+    background: color-mix(in srgb, var(--paper) 82%, transparent);
+    border-bottom: 1px solid var(--line);
+  }
+  nav .wrap { display: flex; align-items: center; gap: 24px; height: 60px; }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 19px; color: var(--ink); text-decoration: none; letter-spacing: -.01em; }
+  .brand img { width: 30px; height: 30px; }
+  nav .links { margin-left: auto; display: flex; gap: 22px; }
+  nav .links a { color: var(--muted); text-decoration: none; font-size: 15px; }
+  nav .links a:hover { color: var(--ink); }
+  @media (max-width: 640px) { nav .links a:not(.gh):not(.kofi) { display: none; } }
+  nav .links a.kofi { color: var(--leaf); font-weight: 600; }
+  @media (prefers-color-scheme: dark) { nav .links a.kofi { color: var(--apple); } }
+
+  .support { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 24px; }
+  .support h2 { font-size: 26px; }
+  .support p { margin: 0; color: var(--muted); max-width: 36em; }
+  .btn svg { width: 18px; height: 18px; }
+
+  /* Hero */
+  .hero { padding: 88px 0 72px; display: grid; grid-template-columns: 1.15fr .85fr; gap: 56px; align-items: center; }
+  @media (max-width: 860px) { .hero { grid-template-columns: 1fr; padding-top: 56px; } .hero-art { order: -1; max-width: 300px; } }
+  .eyebrow { font-size: 13px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--leaf); margin: 0 0 14px; }
+  @media (prefers-color-scheme: dark) { .eyebrow { color: var(--apple); } }
+  h1 { font-size: clamp(36px, 5.4vw, 56px); line-height: 1.07; letter-spacing: -.025em; margin: 0 0 20px; }
+  .lede { font-size: 19px; color: var(--muted); margin: 0 0 32px; max-width: 34em; }
+  .cta { display: flex; flex-wrap: wrap; gap: 12px; }
+  .btn {
+    display: inline-flex; align-items: center; gap: 8px;
+    padding: 12px 20px; border-radius: 10px; font-weight: 600; font-size: 15px;
+    text-decoration: none; border: 1px solid transparent; transition: transform .12s ease, background .12s ease;
+  }
+  .btn:hover { transform: translateY(-1px); }
+  .btn.primary { background: var(--slate); color: #fff; }
+  @media (prefers-color-scheme: dark) { .btn.primary { background: var(--apple); color: #12180c; } }
+  .btn.ghost { border-color: var(--line); color: var(--ink); }
+  .btn.ghost:hover { background: color-mix(in srgb, var(--apple) 10%, transparent); }
+
+  .hero-art { position: relative; justify-self: center; width: 100%; }
+  .hero-art img { width: 100%; height: auto; filter: drop-shadow(0 24px 40px rgba(43,52,64,.25)); }
+
+  .term {
+    margin-top: 28px; background: var(--code-bg); color: var(--code-ink);
+    border-radius: var(--radius); padding: 14px 18px; font: 14.5px/1.6 var(--mono);
+    max-width: 34em; overflow-x: auto; white-space: nowrap;
+  }
+  .term .p { color: var(--apple); user-select: none; }
+
+  /* Sections */
+  section { padding: 72px 0; border-top: 1px solid var(--line); }
+  h2 { font-size: 32px; letter-spacing: -.02em; margin: 0 0 12px; line-height: 1.2; }
+  .sub { color: var(--muted); margin: 0 0 40px; max-width: 40em; }
+
+  .features { display: grid; grid-template-columns: repeat(auto-fit, minmax(270px, 1fr)); gap: 18px; }
+  .card {
+    background: var(--screen); border: 1px solid var(--line);
+    border-radius: var(--radius); padding: 24px;
+  }
+  .card h3 { margin: 12px 0 6px; font-size: 18px; }
+  .card p { margin: 0; color: var(--muted); font-size: 15.5px; }
+  .icon { width: 36px; height: 36px; border-radius: 9px; display: grid; place-items: center; background: var(--slate); color: var(--apple); }
+  .icon svg { width: 20px; height: 20px; }
+
+  .steps { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 28px; counter-reset: step; }
+  .step { position: relative; padding-left: 52px; }
+  .step::before {
+    counter-increment: step; content: counter(step);
+    position: absolute; left: 0; top: 0; width: 34px; height: 34px; border-radius: 50%;
+    background: var(--apple); color: #12180c; font-weight: 700; display: grid; place-items: center;
+  }
+  .step h3 { margin: 4px 0 8px; font-size: 18px; }
+  .step p { margin: 0 0 12px; color: var(--muted); }
+
+  pre {
+    margin: 0; background: var(--code-bg); color: var(--code-ink);
+    padding: 16px 18px; border-radius: 10px; overflow-x: auto;
+    font: 14px/1.65 var(--mono);
+  }
+  pre .c { color: #7d8b98; }
+
+  /* Install tabs */
+  .tabs { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 14px; }
+  .tabs button {
+    font: 600 14px var(--sans); padding: 8px 16px; border-radius: 8px; cursor: pointer;
+    background: transparent; color: var(--muted); border: 1px solid var(--line);
+  }
+  .tabs button[aria-selected="true"] { background: var(--slate); color: #fff; border-color: var(--slate); }
+  @media (prefers-color-scheme: dark) { .tabs button[aria-selected="true"] { background: var(--apple); color: #12180c; border-color: var(--apple); } }
+  .panel { display: none; }
+  .panel.active { display: block; }
+  .panel p { color: var(--muted); margin: 0 0 14px; }
+  .panel p + pre, .panel pre + p { margin-top: 14px; }
+
+  /* Requirements */
+  .reqs { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 0; border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
+  .req { padding: 22px 24px; border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); margin: 0 -1px -1px 0; }
+  .req dt { font-size: 13px; font-weight: 600; text-transform: uppercase; letter-spacing: .06em; color: var(--leaf); margin-bottom: 6px; }
+  @media (prefers-color-scheme: dark) { .req dt { color: var(--apple); } }
+  .req dd { margin: 0; font-size: 15.5px; }
+
+  /* Decoder table */
+  table { width: 100%; border-collapse: collapse; font-size: 15.5px; }
+  th, td { text-align: left; padding: 12px 14px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); font-weight: 600; }
+  .pill { display: inline-block; font-size: 12.5px; font-weight: 600; padding: 2px 9px; border-radius: 99px; }
+  .pill.yes { background: color-mix(in srgb, var(--apple) 22%, transparent); color: var(--leaf); }
+  .pill.cpu { background: color-mix(in srgb, #d9a441 22%, transparent); color: #9a6b12; }
+  @media (prefers-color-scheme: dark) { .pill.yes { color: var(--apple); } .pill.cpu { color: #e3b866; } }
+
+  .two { display: grid; grid-template-columns: 1fr 1fr; gap: 48px; }
+  @media (max-width: 860px) { .two { grid-template-columns: 1fr; } }
+  .tips li { margin-bottom: 10px; color: var(--muted); }
+  .tips li strong { color: var(--ink); }
+
+  footer { padding: 48px 0 64px; border-top: 1px solid var(--line); color: var(--muted); font-size: 14.5px; }
+  footer .wrap { display: flex; flex-wrap: wrap; gap: 16px 32px; justify-content: space-between; }
+  footer p { margin: 0; max-width: 44em; }
+</style>
+</head>
+<body>
+
+<nav>
+  <div class="wrap">
+    <a class="brand" href="#"><img src="pippin.svg" alt="">pippin</a>
+    <div class="links">
+      <a href="#features">Features</a>
+      <a href="#install">Install</a>
+      <a href="#performance">Performance</a>
+      <a class="gh" href="https://github.com/jonesy827/pippin">GitHub</a>
+      <a class="kofi" href="https://ko-fi.com/jonesy827">Support</a>
+    </div>
+  </div>
+</nav>
+
+<header class="wrap hero">
+  <div>
+    <p class="eyebrow">Native Rust · Open source · AGPL-3.0</p>
+    <h1>Your Mac's fastest screen sharing, now on Linux.</h1>
+    <p class="lede">
+      <strong>pippin</strong> brings macOS High-Performance Screen Sharing to Linux.
+      Low-latency, color-accurate sessions straight to your Mac's built-in Screen Sharing
+      server, with nothing extra to install on macOS.
+    </p>
+    <div class="cta">
+      <a class="btn primary" href="#install">Get pippin</a>
+      <a class="btn ghost" href="https://github.com/jonesy827/pippin">View on GitHub →</a>
+    </div>
+    <div class="term"><span class="p">$ </span>pippin my-mac.local -u alice</div>
+  </div>
+  <div class="hero-art"><img src="pippin.svg" alt="The pippin icon: a display showing a green apple"></div>
+</header>
+
+<section id="features">
+  <div class="wrap">
+    <h2>Built for the high-performance mode</h2>
+    <p class="sub">Apple normally keeps High-Performance Screen Sharing for Mac-to-Mac connections. pippin speaks the same protocol from Linux.</p>
+    <div class="features">
+      <div class="card">
+        <div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></svg></div>
+        <h3>Crisp video and audio</h3>
+        <p>Streams sharp HEVC 4:4:4 video with system audio.</p>
+      </div>
+      <div class="card">
+        <div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg></div>
+        <h3>Dynamic display</h3>
+        <p>Resizes the Mac's resolution to fit your Linux window, automatically.</p>
+      </div>
+      <div class="card">
+        <div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 3l7 17 2.5-7.5L21 10z"/></svg></div>
+        <h3>Zero-lag cursor</h3>
+        <p>The cursor is drawn locally, so mouse movement always feels instant.</p>
+      </div>
+      <div class="card">
+        <div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="5" width="14" height="14" rx="2"/><path d="M9 9h6v6H9zM9 1v4M15 1v4M9 19v4M15 19v4M1 9h4M1 15h4M19 9h4M19 15h4"/></svg></div>
+        <h3>GPU-accelerated</h3>
+        <p>Hardware decoding through CUDA or VAAPI wherever your GPU supports it.</p>
+      </div>
+      <div class="card">
+        <div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/></svg></div>
+        <h3>Two-way clipboard</h3>
+        <p>Copy and paste text and images between Linux and macOS.</p>
+      </div>
+      <div class="card">
+        <div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M9 6h.01M6 6h.01"/></svg></div>
+        <h3>Out-of-the-way toolbar</h3>
+        <p>A small handle for half resolution, fullscreen, restart and status. It never takes the keyboard: every key goes to the Mac.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="start">
+  <div class="wrap">
+    <h2>Connect in two steps</h2>
+    <p class="sub">No third-party software on the Mac. pippin talks to the Screen Sharing server macOS already ships.</p>
+    <div class="steps">
+      <div class="step">
+        <h3>Turn on Screen Sharing</h3>
+        <p>On your Mac, open <strong>System Settings → General → Sharing</strong> and enable <strong>Screen Sharing</strong>.</p>
+      </div>
+      <div class="step">
+        <h3>Connect from Linux</h3>
+        <p>Install pippin, then point it at your Mac:</p>
+        <pre>pippin my-mac.local -u alice</pre>
+        <p style="margin-top:12px">pippin reads your password from your desktop keyring, standard input, <code>PIPPIN_PASSWORD</code>, or asks you. Launch it from your app menu for a GUI connect dialog.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="install">
+  <div class="wrap">
+    <h2>Install</h2>
+    <p class="sub">Packages for Arch and Nix, or build from source anywhere with Cargo.</p>
+
+    <div class="tabs" role="tablist">
+      <button role="tab" aria-selected="true" data-tab="arch">Arch Linux</button>
+      <button role="tab" aria-selected="false" data-tab="nix">Nix</button>
+      <button role="tab" aria-selected="false" data-tab="cargo">Cargo</button>
+    </div>
+
+    <div class="panel active" id="arch" role="tabpanel">
+      <p>AUR packages (<code>pippin</code> and <code>pippin-git</code>) are coming as soon as AUR registration reopens. Until then, build the package from the repository. It includes the desktop entry and icon.</p>
+<pre>git clone https://github.com/jonesy827/pippin
+cd pippin/packaging/aur/pippin-git
+makepkg -si</pre>
+    </div>
+
+    <div class="panel" id="nix" role="tabpanel">
+      <p>A flake is provided. Run it directly or install it into your profile.</p>
+<pre><span class="c"># Run without installing</span>
+nix run github:jonesy827/pippin -- my-mac.local -u alice
+
+<span class="c"># Install into your profile</span>
+nix profile install github:jonesy827/pippin</pre>
+    </div>
+
+    <div class="panel" id="cargo" role="tabpanel">
+      <p>Needs Rust 1.95 or newer, plus <code>clang</code>, <code>pkg-config</code>, FFmpeg headers and ALSA.</p>
+<pre><span class="c"># Debian 13 / Ubuntu 24.04</span>
+sudo apt install build-essential pkg-config clang libclang-dev \
+  libavcodec-dev libavutil-dev libasound2-dev
+
+<span class="c"># Fedora</span>
+sudo dnf install gcc pkgconf-pkg-config clang clang-devel \
+  libavcodec-free-devel libavutil-free-devel alsa-lib-devel
+
+cargo install --locked --git https://github.com/jonesy827/pippin</pre>
+      <p>For audio, also install <code>libfdk-aac</code>. Without it pippin runs silently.</p>
+    </div>
+
+    <h3 style="margin:56px 0 16px; font-size:20px">Requirements</h3>
+    <dl class="reqs">
+      <div class="req"><dt>Mac</dt><dd>Apple Silicon running macOS Sonoma (14.0) or later</dd></div>
+      <div class="req"><dt>Linux</dt><dd>X11 or Wayland with a Vulkan or OpenGL GPU</dd></div>
+      <div class="req"><dt>Network</dt><dd>IPv4 with UDP ports <code>5900</code> and <code>5901</code> open</dd></div>
+      <div class="req"><dt>Audio (optional)</dt><dd><code>libfdk-aac</code></dd></div>
+    </dl>
+  </div>
+</section>
+
+<section id="performance">
+  <div class="wrap two">
+    <div>
+      <h2>Hardware decoding</h2>
+      <p class="sub" style="margin-bottom:24px">macOS streams only HEVC 4:4:4. pippin tries CUDA, then VAAPI, then software.</p>
+      <table>
+        <thead><tr><th>GPU</th><th>Support</th></tr></thead>
+        <tbody>
+          <tr><td><strong>NVIDIA</strong><br><span style="color:var(--muted)">Turing (GTX 16 / RTX 20) or newer</span></td><td><span class="pill yes">CUDA</span></td></tr>
+          <tr><td><strong>Intel</strong><br><span style="color:var(--muted)">Ice Lake (10th gen) or newer</span></td><td><span class="pill yes">VAAPI</span></td></tr>
+          <tr><td><strong>AMD</strong><br><span style="color:var(--muted)">No HEVC 4:4:4 hardware decode</span></td><td><span class="pill cpu">CPU fallback</span></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div>
+      <h2>On a rough network</h2>
+      <p class="sub" style="margin-bottom:24px">Apple's protocol doesn't retransmit lost video packets, so a drop stalls the picture until the next keyframe.</p>
+      <ul class="tips">
+        <li><strong><code>--render-scale 0.5</code></strong> streams at half resolution: about 75% less bandwidth and smaller keyframes, with slightly softer text.</li>
+        <li><strong><code>--after-loss conceal</code></strong> keeps video moving through drops. The image smears briefly instead of freezing.</li>
+        <li><strong>Streaming at 4K?</strong> Raise the UDP receive buffer: <code>sudo sysctl -w net.core.rmem_max=8388608</code></li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<section id="support">
+  <div class="wrap support">
+    <div>
+      <h2>Support pippin</h2>
+      <p>pippin is free and open source. If it's useful to you, you can support its development on Ko-fi.</p>
+    </div>
+    <a class="btn primary" href="https://ko-fi.com/jonesy827">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 8h1a4 4 0 0 1 0 8h-1"/><path d="M3 8h14v9a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4z"/><path d="M6 2v2M10 2v2M14 2v2"/></svg>
+      Support on Ko-fi
+    </a>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap">
+    <p>
+      pippin is an independent Rust implementation built on the protocol reverse-engineering work of
+      <a href="https://github.com/renegadelink/iShareScreen">iShareScreen</a>.
+      Licensed under AGPL-3.0. Not affiliated with Apple.
+    </p>
+    <p><a href="https://github.com/jonesy827/pippin">GitHub</a> · <a href="https://github.com/jonesy827/pippin/blob/main/CONTRIBUTING.md">Contributing</a> · <a href="https://ko-fi.com/jonesy827">Ko-fi</a></p>
+  </div>
+</footer>
+
+<script>
+  document.querySelectorAll('.tabs button').forEach(btn => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('.tabs button').forEach(b => b.setAttribute('aria-selected', b === btn));
+      document.querySelectorAll('.panel').forEach(p => p.classList.toggle('active', p.id === btn.dataset.tab));
+    });
+  });
+</script>
+</body>
+</html>
