@@ -1,13 +1,17 @@
 //! winit keys → X11 keysyms, which the host's RFB key handler expects.
 //!
 //! Printable keys are sent as the character the local layout produced, so
-//! AZERTY/Dvorak etc. type what the user sees. On the Mac, Super is
-//! Command and Alt is Option.
+//! AZERTY/Dvorak etc. type what the user sees. On the Mac, Super is Command
+//! and Meta (which the Alt key sends) is Option.
 
 use winit::keyboard::{Key, KeyCode, NamedKey, PhysicalKey};
 
 pub const XK_CONTROL_L: u32 = 0xffe3;
 pub const XK_CONTROL_R: u32 = 0xffe4;
+/// `Meta_L`/`Meta_R`: the host maps these to Option, not `Alt_L`/`Alt_R`,
+/// which it also maps to Command.
+pub const XK_META_L: u32 = 0xffe7;
+pub const XK_META_R: u32 = 0xffe8;
 pub const XK_SUPER_L: u32 = 0xffeb;
 pub const XK_SUPER_R: u32 = 0xffec;
 
@@ -73,8 +77,8 @@ fn modifier_keysym(code: KeyCode) -> Option<u32> {
         KeyCode::ShiftRight => 0xffe2,
         KeyCode::ControlLeft => XK_CONTROL_L,
         KeyCode::ControlRight => XK_CONTROL_R,
-        KeyCode::AltLeft => 0xffe9,
-        KeyCode::AltRight => 0xffea,
+        KeyCode::AltLeft => XK_META_L,
+        KeyCode::AltRight => XK_META_R,
         KeyCode::SuperLeft => XK_SUPER_L,
         KeyCode::SuperRight => XK_SUPER_R,
         _ => return None,
@@ -96,11 +100,15 @@ fn keypad_keysym(code: KeyCode) -> Option<u32> {
 pub fn keysym(physical: PhysicalKey, logical: &Key, swap_ctrl_cmd: bool) -> Option<u32> {
     if let PhysicalKey::Code(code) = physical {
         if let Some(ks) = modifier_keysym(code) {
-            return Some(match (swap_ctrl_cmd, ks) {
-                (true, XK_CONTROL_L) => XK_SUPER_L,
-                (true, XK_CONTROL_R) => XK_SUPER_R,
-                (true, XK_SUPER_L) => XK_CONTROL_L,
-                (true, XK_SUPER_R) => XK_CONTROL_R,
+            if !swap_ctrl_cmd {
+                return Some(ks);
+            }
+            // Ctrl takes what the Super key sends (Command), Super takes Ctrl.
+            return Some(match code {
+                KeyCode::ControlLeft => XK_SUPER_L,
+                KeyCode::ControlRight => XK_SUPER_R,
+                KeyCode::SuperLeft => XK_CONTROL_L,
+                KeyCode::SuperRight => XK_CONTROL_R,
                 _ => ks,
             });
         }
@@ -135,5 +143,10 @@ mod tests {
         let ctrl = PhysicalKey::Code(KeyCode::ControlLeft);
         assert_eq!(keysym(ctrl, &Key::Named(NamedKey::Control), false), Some(XK_CONTROL_L));
         assert_eq!(keysym(ctrl, &Key::Named(NamedKey::Control), true), Some(XK_SUPER_L));
+        let alt = PhysicalKey::Code(KeyCode::AltLeft);
+        assert_eq!(keysym(alt, &Key::Named(NamedKey::Alt), false), Some(XK_META_L));
+        let super_key = PhysicalKey::Code(KeyCode::SuperLeft);
+        assert_eq!(keysym(super_key, &Key::Named(NamedKey::Super), false), Some(XK_SUPER_L));
+        assert_eq!(keysym(super_key, &Key::Named(NamedKey::Super), true), Some(XK_CONTROL_L));
     }
 }
