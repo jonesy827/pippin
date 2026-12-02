@@ -2,7 +2,7 @@
 
 [![Support me on Ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/jonesy827)
 
-`pippin` brings macOS High-Performance Screen Sharing to Linux. 
+`pippin` brings macOS High-Performance Screen Sharing to Linux. Website: [getpippin.dev](https://getpippin.dev).
 
 Normally reserved for Mac-to-Mac connections, Apple's high-performance mode delivers low-latency, color-accurate remote desktop sessions. `pippin` is a native Rust client that connects directly to your Mac's built-in screen sharing server—no third-party software required on macOS.
 
