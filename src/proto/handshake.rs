@@ -32,6 +32,7 @@ pub enum SessionMode {
 }
 
 pub struct ConnectParams {
+    pub startup: crate::Startup,
     pub addr: SocketAddrV4,
     pub user: String,
     pub password: String,
@@ -285,8 +286,11 @@ pub fn connect(p: &ConnectParams) -> Result<Negotiated> {
     let (mut s, mut auth_key) = authenticate(p)?;
     let mut server_size = client_init(&mut s)?;
 
+    p.startup.mark("server_init");
     let mut shared_console = false;
-    if session_select_pending(&s)? {
+    let prompt = session_select_pending(&s)?;
+    p.startup.mark(if prompt { "prompt_present" } else { "prompt_absent" });
+    if prompt {
         if p.session_mode == SessionMode::Alt {
             // Screen Sharing.app re-authenticates on a fresh connection
             // before sending encrypted credentials.
@@ -326,6 +330,7 @@ pub fn connect(p: &ConnectParams) -> Result<Negotiated> {
         s.write_all(&sealer.seal(&m))?;
     }
 
+    p.startup.mark("media_offer");
     let mut pending = Vec::new();
     let mut canvas = None;
     let mut retries = 0;
@@ -350,6 +355,7 @@ pub fn connect(p: &ConnectParams) -> Result<Negotiated> {
         match (msg.first(), parse_answer(&msg)) {
             (Some(0x00), Some(c)) if !c.is_degenerate() => {
                 tracing::info!("encoder canvas {}x{} in {} tiles", c.width, c.height, c.tiles);
+                p.startup.mark("media_answer");
                 canvas = Some(c);
                 break;
             }

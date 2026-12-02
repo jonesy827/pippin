@@ -51,8 +51,6 @@ pub struct Options {
     pub reconnect: bool,
 }
 
-static NEXT_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-
 /// A session event tagged with the session it came from, so stragglers from
 /// a replaced session are ignored.
 pub struct Tagged {
@@ -300,7 +298,13 @@ impl App {
         self.resize_pending = false;
         // Process-wide, so events left queued by a previous viewer run on
         // the shared event loop can't match a new session.
-        self.generation = NEXT_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if self.generation != 0 {
+            self.cfg.startup = crate::Startup::begin();
+        }
+        self.generation = self.cfg.startup.generation;
+        if let Some(r) = &mut self.renderer {
+            r.begin_startup(self.cfg.startup);
+        }
         let sink = ProxySink { proxy: self.proxy.clone(), generation: self.generation };
         let cfg = Config { resumed: self.reconnector.reconnecting(), ..self.cfg.clone() };
         self.session = Some(Session::start(cfg, req, Arc::new(sink)));
@@ -370,12 +374,16 @@ impl ApplicationHandler<Tagged> for App {
             Ok(w) => Arc::new(w),
             Err(e) => return self.fail(el, format!("creating window: {e}")),
         };
-        match Renderer::new(&self.instance, window.clone()) {
-            Ok(r) => self.renderer = Some(r),
-            Err(e) => return self.fail(el, format!("{e:#}")),
-        }
-        self.window = Some(window);
+        self.window = Some(window.clone());
         self.start_session();
+        match Renderer::new(&self.instance, window) {
+            Ok(mut r) => {
+                self.cfg.startup.mark("renderer_ready");
+                r.begin_startup(self.cfg.startup);
+                self.renderer = Some(r);
+            }
+            Err(e) => self.fail(el, format!("{e:#}")),
+        }
     }
 
     fn user_event(&mut self, el: &ActiveEventLoop, Tagged { generation, event }: Tagged) {

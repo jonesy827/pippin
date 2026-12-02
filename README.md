@@ -121,6 +121,14 @@ The toolbar never takes the keyboard, and it only takes the mouse while the poin
 
 ## Performance & Troubleshooting
 
+### Connection startup
+
+Run `pippin my-mac.local -u alice -v` and look for the `startup` lines. Each attempt has its own ID and elapsed milliseconds, starting before name resolution on the initial connection and at session restart on retries. The log includes renderer setup, ServerInit, the optional session-selection prompt check, the media offer and answer, the first authenticated video packet read by the client, video stream selection, and the first decoded picture.
+
+Use `first_tile_presented` for the earliest visible video and `first_desktop_presented` for the first presentation covering the whole announced canvas with video from this attempt. These timestamps are taken when the viewer submits the image for presentation. The desktop marker requires a known canvas size.
+
+To measure the preliminary TCP warmup, alternate several connections with and without `--no-warmup` on the same Mac and compare median desktop times. Test lock and login transitions too, since the warmup helps sessions survive them. To measure the prompt check, compare `server_init` with `prompt_absent` when connecting as the console user and with `prompt_present` when another user owns the console.
+
 ### Hardware Decoding
 macOS streams exclusively in HEVC 4:4:4, which requires specific hardware support:
 * **NVIDIA:** Supported on Turing (GTX 16-series / RTX 20-series) or newer via CUDA.
