@@ -74,8 +74,9 @@
   .btn svg { width: 18px; height: 18px; }
 
   /* Hero */
-  .hero { padding: 88px 0 72px; display: grid; grid-template-columns: 1.15fr .85fr; gap: 56px; align-items: center; }
+  .hero { padding-top: 88px; padding-bottom: 72px; display: grid; grid-template-columns: 1.15fr .85fr; gap: 56px; align-items: center; }
   @media (max-width: 860px) { .hero { grid-template-columns: 1fr; padding-top: 56px; } .hero-art { order: -1; max-width: 300px; } }
+  .hero > * { min-width: 0; }
   .eyebrow { font-size: 13px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--leaf); margin: 0 0 14px; }
   @media (prefers-color-scheme: dark) { .eyebrow { color: var(--apple); } }
   h1 { font-size: clamp(36px, 5.4vw, 56px); line-height: 1.07; letter-spacing: -.025em; margin: 0 0 20px; }
