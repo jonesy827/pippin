@@ -22,7 +22,7 @@ use winit::platform::run_on_demand::EventLoopExtRunOnDemand;
 use winit::window::{Fullscreen, CursorIcon, CustomCursor, Window, WindowAttributes, WindowId};
 
 use crate::proto::messages::{BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, BTN_SCROLL_DOWN, BTN_SCROLL_UP, DisplayRequest};
-use crate::session::{Config, CursorShape, Event, EventSink, Session};
+use crate::session::{Config, ConnectionStep, CursorShape, Event, EventSink, Session};
 use reconnect::{OnEnd, Reconnector};
 use render::Renderer;
 
@@ -102,6 +102,7 @@ struct App {
     remote_cursor: Option<CursorShape>,
     local_cursor: bool,
     status: String,
+    progress: Option<ConnectionStep>,
     ui_due: Option<Instant>,
 }
 
@@ -301,6 +302,8 @@ impl App {
         if self.generation != 0 {
             self.cfg.startup = crate::Startup::begin();
         }
+        self.progress = Some(ConnectionStep::Connecting);
+        w.request_redraw();
         self.generation = self.cfg.startup.generation;
         if let Some(r) = &mut self.renderer {
             r.begin_startup(self.cfg.startup);
@@ -320,6 +323,7 @@ impl App {
             }
             OnEnd::Retry(d) => d,
         };
+        self.progress = None;
         self.status = format!("Reconnecting: {reason}");
         tracing::warn!("{reason}; reconnecting in {} s", delay.as_secs());
         // Joins the old threads so their sockets and UDP ports are released
@@ -391,7 +395,15 @@ impl ApplicationHandler<Tagged> for App {
             return;
         }
         match event {
+            Event::Progress(step) => {
+                self.progress = Some(step);
+                if let Some(w) = &self.window { w.request_redraw(); }
+            }
             Event::Connected => {
+                if self.progress.is_some() {
+                    self.progress = Some(ConnectionStep::WaitingForVideo);
+                }
+                if let Some(w) = &self.window { w.request_redraw(); }
                 if self.reconnector.reconnecting() {
                     tracing::info!("reconnected");
                 }
@@ -507,6 +519,7 @@ impl ApplicationHandler<Tagged> for App {
                 if let (Some(r), Some(w)) = (&mut self.renderer, &self.window) {
                     let view = controls::View {
                         status: &self.status,
+                        progress: self.progress,
                         connected: self.status == "Connected",
                         decoder: if decoder.is_empty() { "waiting for video" } else { decoder },
                         half: self.cfg.op.lock().render_scale < 1.0,
@@ -514,6 +527,9 @@ impl ApplicationHandler<Tagged> for App {
                         fullscreen: w.fullscreen().is_some(),
                     };
                     let actions = r.render(w, view);
+                    if self.progress.is_some() && !r.waiting_for_desktop() {
+                        self.progress = None;
+                    }
                     self.apply_controls(actions);
                     self.sync_cursor(el);
                     self.ui_due = self.renderer.as_ref().and_then(|r| r.controls.repaint_at);
@@ -618,6 +634,7 @@ pub fn run(event_loop: &mut EventLoop<Tagged>, cfg: Config, opts: Options) -> Re
         remote_cursor: None,
         local_cursor: false,
         status: "Connecting…".into(),
+        progress: None,
         ui_due: None,
     };
     event_loop.run_app_on_demand(&mut app)?;

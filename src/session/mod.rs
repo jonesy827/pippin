@@ -110,7 +110,16 @@ pub struct CursorShape {
     pub fresh: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConnectionStep {
+    Connecting,
+    SigningIn,
+    SettingUpDisplay,
+    WaitingForVideo,
+}
+
 pub enum Event {
+    Progress(ConnectionStep),
     Connected,
     /// New decoded pictures are waiting in the [`FrameStore`].
     Frame,
@@ -502,6 +511,7 @@ fn run(cfg: Config, display: DisplayRequest, shared: Arc<Shared>, threads: &Mute
 
     // Keep the local firewall's return path open for the host's media while
     // negotiating; the host may start streaming at any point.
+    shared.sink.emit(Event::Progress(ConnectionStep::SigningIn));
     cfg.startup.mark("auth_start");
     let (stop_punch, wait) = crossbeam_channel::bounded::<()>(0);
     let punch = {
@@ -517,6 +527,10 @@ fn run(cfg: Config, display: DisplayRequest, shared: Arc<Shared>, threads: &Mute
         })
     };
     let params = ConnectParams {
+        on_authenticated: Box::new({
+            let shared = shared.clone();
+            move || shared.sink.emit(Event::Progress(ConnectionStep::SettingUpDisplay))
+        }),
         startup: cfg.startup,
         addr,
         user: cfg.user.clone(),

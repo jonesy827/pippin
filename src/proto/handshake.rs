@@ -33,6 +33,7 @@ pub enum SessionMode {
 
 pub struct ConnectParams {
     pub startup: crate::Startup,
+    pub on_authenticated: Box<dyn Fn() + Send + Sync>,
     pub addr: SocketAddrV4,
     pub user: String,
     pub password: String,
@@ -100,6 +101,7 @@ fn open(p: &ConnectParams) -> Result<TcpStream> {
     let addr = p.addr;
     let mut s = TcpStream::connect_timeout(&addr.into(), IO_TIMEOUT)
         .with_context(|| format!("connecting to {addr}"))?;
+    p.startup.mark("tcp_connected");
     if let Some(f) = &p.on_open {
         f(&s);
     }
@@ -107,6 +109,7 @@ fn open(p: &ConnectParams) -> Result<TcpStream> {
     s.set_read_timeout(Some(IO_TIMEOUT))?;
     s.set_write_timeout(Some(IO_TIMEOUT))?;
     let types = banner(&mut s)?;
+    p.startup.mark("rfb_banner_received");
     if !types.contains(&33) {
         return Err(Failure::NoAppleAuth(types).into());
     }
@@ -117,7 +120,7 @@ fn open(p: &ConnectParams) -> Result<TcpStream> {
 /// the RSA1/AES path on a fresh connection when the host lacks SRP.
 fn authenticate(p: &ConnectParams) -> Result<(TcpStream, [u8; 16])> {
     let mut s = open(p)?;
-    match auth::srp_auth(&mut s, &p.user, &p.password) {
+    match auth::srp_auth(&mut s, &p.user, &p.password, p.startup) {
         Ok(key) => {
             tracing::info!("authenticated (SRP)");
             return Ok((s, key));
@@ -128,7 +131,7 @@ fn authenticate(p: &ConnectParams) -> Result<(TcpStream, [u8; 16])> {
         Err(e) => return Err(e.context("SRP authentication failed")),
     }
     let mut s = open(p)?;
-    let key = auth::nonsrp_auth(&mut s, &p.user, &p.password).context("legacy authentication failed")?;
+    let key = auth::nonsrp_auth(&mut s, &p.user, &p.password, p.startup).context("legacy authentication failed")?;
     tracing::info!("authenticated (legacy RSA1)");
     Ok((s, key))
 }
@@ -284,6 +287,8 @@ fn wait_readable(s: &TcpStream, timeout: Duration) -> Result<bool> {
 
 pub fn connect(p: &ConnectParams) -> Result<Negotiated> {
     let (mut s, mut auth_key) = authenticate(p)?;
+    p.startup.mark("authenticated");
+    (p.on_authenticated)();
     let mut server_size = client_init(&mut s)?;
 
     p.startup.mark("server_init");

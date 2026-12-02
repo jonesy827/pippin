@@ -123,7 +123,9 @@ The toolbar never takes the keyboard, and it only takes the mouse while the poin
 
 ### Connection startup
 
-Run `pippin my-mac.local -u alice -v` and look for the `startup` lines. Each attempt has its own ID and elapsed milliseconds, starting before name resolution on the initial connection and at session restart on retries. The log includes renderer setup, ServerInit, the optional session-selection prompt check, the media offer and answer, the first authenticated video packet read by the client, video stream selection, and the first decoded picture.
+The viewer shows the current connection step until the desktop appears.
+
+Run `pippin my-mac.local -u alice -v` and look for the `startup` lines. Each attempt has its own ID and elapsed milliseconds, starting before name resolution on the initial connection and at session restart on retries. The log includes renderer setup, TCP and RFB setup, SRP challenge and proof calculation, authentication, ServerInit, the optional session-selection prompt check, the media offer and answer, the first authenticated video packet read by the client, video stream selection, and the first decoded picture.
 
 Use `first_tile_presented` for the earliest visible video and `first_desktop_presented` for the first presentation covering the whole announced canvas with video from this attempt. These timestamps are taken when the viewer submits the image for presentation. The desktop marker requires a known canvas size.
 

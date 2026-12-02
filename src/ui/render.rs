@@ -105,11 +105,14 @@ impl StartupCoverage {
         self.rows[y as usize..end as usize].fill(true);
     }
 
+    fn complete(&self, known_canvas: bool) -> bool {
+        known_canvas && !self.rows.is_empty() && self.rows.iter().all(|&row| row)
+    }
+
     fn presented(&mut self, known_canvas: bool) -> (bool, bool) {
         let first = !self.first_presented && self.rows.iter().any(|&row| row);
         self.first_presented |= first;
-        let complete = known_canvas && !self.rows.is_empty() && self.rows.iter().all(|&row| row);
-        (first, complete)
+        (first, self.complete(known_canvas))
     }
 }
 
@@ -263,7 +266,13 @@ impl Renderer {
     }
 
     pub fn begin_startup(&mut self, startup: crate::Startup) {
-        self.startup = tracing::enabled!(tracing::Level::DEBUG).then(|| (startup, StartupCoverage::default()));
+        self.startup = Some((startup, StartupCoverage::default()));
+    }
+
+    /// A host can stream without announcing its canvas size. In that case
+    /// dismiss the progress indicator as soon as fresh video is presented.
+    pub fn waiting_for_desktop(&self) -> bool {
+        self.startup.as_ref().is_some_and(|(_, c)| !c.first_presented || c.announced.is_some())
     }
 
     pub fn resize(&mut self, width: u32, height: u32) {
@@ -410,7 +419,15 @@ impl Renderer {
         Some(Viewport { x: ((ww - w) / 2.0).floor(), y: ((wh - h) / 2.0).floor(), w, h })
     }
 
-    pub fn render(&mut self, window: &Window, view: View) -> Actions {
+    pub fn render(&mut self, window: &Window, mut view: View) -> Actions {
+        let dimensions = self.planes.as_ref().map(|p| (p.width, p.height));
+        let known_canvas = self.startup.as_ref().is_some_and(|(_, c)| c.announced.is_some() && c.announced == dimensions);
+        // Leave the first useful presentation unobscured, including when
+        // the host sends video without announcing a canvas.
+        if view.progress.is_some() && let Some((_, c)) = &self.startup
+            && (c.complete(known_canvas) || (c.announced.is_none() && c.rows.iter().any(|&r| r))) {
+            view.progress = None;
+        }
         let (mut out, actions) = self.controls.ui(window, view);
         let jobs = self.controls.ctx.tessellate(out.shapes, out.pixels_per_point);
         for (id, deltas) in out.textures_delta.set.drain() {
@@ -481,7 +498,6 @@ impl Renderer {
         self.queue.submit(extra.into_iter().chain([enc.finish()]));
         self.queue.present(frame);
         if drew_canvas && let Some((startup, coverage)) = &mut self.startup {
-            let known_canvas = coverage.announced == self.planes.as_ref().map(|p| (p.width, p.height));
             let (first, complete) = coverage.presented(known_canvas);
             if first {
                 startup.mark("first_tile_presented");

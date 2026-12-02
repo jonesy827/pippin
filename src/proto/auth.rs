@@ -63,8 +63,9 @@ fn aes_ecb_encrypt(key: &[u8], data: &mut [u8]) {
 
 /// Legacy path: AES-ECB-encrypted credential slots plus the RSA-wrapped AES
 /// key. Returns the AES key.
-pub fn nonsrp_auth<S: Read + Write>(sock: &mut S, user: &str, password: &str) -> Result<[u8; 16]> {
+pub fn nonsrp_auth<S: Read + Write>(sock: &mut S, user: &str, password: &str, startup: crate::Startup) -> Result<[u8; 16]> {
     let server_key = rsa1_init(sock)?;
+    startup.mark("rsa_key_received");
     let mut aes_key = [0u8; 16];
     OsRng.fill_bytes(&mut aes_key);
 
@@ -90,6 +91,7 @@ pub fn nonsrp_auth<S: Read + Write>(sock: &mut S, user: &str, password: &str) ->
     msg.extend_from_slice(&blob);
     sock.write_all(&msg)?;
 
+    startup.mark("legacy_credentials_sent");
     read_vec(sock, 4)?; // padding
     let result = read_u32(sock)?;
     if result != 0 {
@@ -146,7 +148,7 @@ struct Proof {
     k: [u8; 64],
 }
 
-fn solve_srp(ch: &Challenge, password: &str) -> Proof {
+fn solve_srp(ch: &Challenge, password: &str, startup: crate::Startup) -> Proof {
     let n = BigUint::from_bytes_be(&ch.n_bytes);
     let g_pad = pad(&ch.g, SRP_MODULUS_LEN);
     let k = BigUint::from_bytes_be(&sha512(&[&ch.n_bytes, &g_pad]));
@@ -158,8 +160,10 @@ fn solve_srp(ch: &Challenge, password: &str) -> Proof {
 
     let u = BigUint::from_bytes_be(&sha512(&[&a_pub, &ch.b_bytes]));
 
+    startup.mark("srp_public_value_ready");
     let mut dk = [0u8; SRP_DK_LEN];
     pbkdf2::pbkdf2_hmac::<Sha512>(password.as_bytes(), &ch.salt, ch.iterations as u32, &mut dk);
+    startup.mark("srp_password_derived");
     let inner = sha512(&[b":", &dk]);
     let x = BigUint::from_bytes_be(&sha512(&[&ch.salt, &inner])) % &n;
 
@@ -179,8 +183,9 @@ fn solve_srp(ch: &Challenge, password: &str) -> Proof {
 }
 
 /// SRP-6a against screensharingd. Returns `SHA256(K)[..16]`.
-pub fn srp_auth<S: Read + Write>(sock: &mut S, user: &str, password: &str) -> Result<[u8; 16]> {
+pub fn srp_auth<S: Read + Write>(sock: &mut S, user: &str, password: &str, startup: crate::Startup) -> Result<[u8; 16]> {
     let server_key = rsa1_init(sock)?;
+    startup.mark("rsa_key_received");
 
     // c2s1: the username rides RSA-encrypted in the "modulus" slot.
     let user_b = user.as_bytes();
@@ -201,6 +206,7 @@ pub fn srp_auth<S: Read + Write>(sock: &mut S, user: &str, password: &str) -> Re
     c2s1.extend_from_slice(&enc);
     c2s1.resize(4 + 650, 0);
     sock.write_all(&c2s1)?;
+    startup.mark("srp_challenge_requested");
 
     let len = read_u32(sock)? as usize;
     let body = read_vec(sock, len)?;
@@ -213,7 +219,9 @@ pub fn srp_auth<S: Read + Write>(sock: &mut S, user: &str, password: &str) -> Re
     }
     tracing::debug!(iterations = ch.iterations, salt = ch.salt.len(), "SRP challenge");
 
-    let proof = solve_srp(&ch, password);
+    startup.mark("srp_challenge_received");
+    let proof = solve_srp(&ch, password, startup);
+    startup.mark("srp_proof_ready");
 
     let mut civ = [0u8; 16];
     OsRng.fill_bytes(&mut civ);
@@ -241,6 +249,7 @@ pub fn srp_auth<S: Read + Write>(sock: &mut S, user: &str, password: &str) -> Re
     msg.extend_from_slice(&pay);
     sock.write_all(&msg)?;
 
+    startup.mark("srp_proof_sent");
     let m2_len = read_u32(sock)? as usize;
     read_vec(sock, m2_len)?;
     let result = read_u32(sock)?;
