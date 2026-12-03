@@ -94,9 +94,28 @@ fn keypad_keysym(code: KeyCode) -> Option<u32> {
     })
 }
 
-/// Maps a key event to a keysym. `logical` should be the key without
-/// modifiers applied when a shortcut modifier (Ctrl/Alt/Super) is held, so
-/// e.g. Ctrl+C sends `c` rather than a control character.
+/// The key to translate when a shortcut modifier (Ctrl/Alt/Super) is held.
+///
+/// The shortcut modifiers are dropped, because the host expects the character
+/// itself (Ctrl+C is `c`, not U+0003). Shift is kept: the host derives a key's
+/// shift level from the keysym, so Ctrl+Shift+T must send `T`. A bare
+/// `key_without_modifiers` strips Shift as well, which the host reads as plain
+/// Ctrl+T.
+pub fn shortcut_key(key_without_modifiers: Key, logical: &Key) -> Key {
+    match logical {
+        // `logical_key` heeds Shift (and the layout's other levels) but is a
+        // control character on some platforms when Ctrl is held, so only use
+        // it when it is a single printable character.
+        Key::Character(s) if s.chars().count() == 1 && !s.chars().any(char::is_control) => {
+            logical.clone()
+        }
+        _ => key_without_modifiers,
+    }
+}
+
+/// Maps a key event to a keysym. `logical` should be the key without the
+/// shortcut modifiers applied, so e.g. Ctrl+C sends `c` rather than a control
+/// character (see [`shortcut_key`]).
 pub fn keysym(physical: PhysicalKey, logical: &Key, swap_ctrl_cmd: bool) -> Option<u32> {
     if let PhysicalKey::Code(code) = physical {
         if let Some(ks) = modifier_keysym(code) {
@@ -148,5 +167,18 @@ mod tests {
         let super_key = PhysicalKey::Code(KeyCode::SuperLeft);
         assert_eq!(keysym(super_key, &Key::Named(NamedKey::Super), false), Some(XK_SUPER_L));
         assert_eq!(keysym(super_key, &Key::Named(NamedKey::Super), true), Some(XK_CONTROL_L));
+    }
+
+    #[test]
+    fn shortcuts_keep_shift_but_drop_shortcut_modifiers() {
+        // Ctrl+Shift+T: the host needs `T` to see that Shift is down.
+        let t = shortcut_key(Key::Character("t".into()), &Key::Character("T".into()));
+        assert_eq!(keysym(PhysicalKey::Code(KeyCode::KeyT), &t, false), Some(0x54));
+        // Ctrl+C on a platform where `logical_key` is a control character.
+        let c = shortcut_key(Key::Character("c".into()), &Key::Character("\u{3}".into()));
+        assert_eq!(keysym(PhysicalKey::Code(KeyCode::KeyC), &c, false), Some(0x63));
+        // Non-character keys are unaffected.
+        let enter = shortcut_key(Key::Named(NamedKey::Enter), &Key::Named(NamedKey::Enter));
+        assert_eq!(keysym(PhysicalKey::Code(KeyCode::Enter), &enter, false), Some(0xff0d));
     }
 }

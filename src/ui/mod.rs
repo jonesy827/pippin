@@ -236,7 +236,11 @@ impl App {
         }
         let m = self.modifiers;
         let shortcut = m.control_key() || m.alt_key() || m.super_key();
-        let logical = if shortcut { ev.key_without_modifiers() } else { ev.logical_key.clone() };
+        let logical = if shortcut {
+            keymap::shortcut_key(ev.key_without_modifiers(), &ev.logical_key)
+        } else {
+            ev.logical_key.clone()
+        };
         let Some(ks) = keymap::keysym(ev.physical_key, &logical, self.opts.swap_ctrl_cmd) else {
             return;
         };
