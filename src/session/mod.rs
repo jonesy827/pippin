@@ -116,6 +116,10 @@ pub enum Event {
     /// Size of the encoded canvas in pixels.
     Canvas { width: u32, height: u32 },
     Cursor(CursorShape),
+    /// Identifier of the host's keyboard layout, e.g.
+    /// `com.apple.keylayout.ABC`. Sent with the startup metadata and again
+    /// when the user switches layouts.
+    KeyboardSource(String),
     /// The session ended for good: bad credentials, a broken decoder, or a
     /// failure while first connecting.
     Closed(Option<String>),

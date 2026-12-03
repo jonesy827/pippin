@@ -124,6 +124,16 @@ impl ControlReader {
     fn framebuffer_update(&mut self, msg: &[u8]) {
         let mut saw_cursor = false;
         for rect in messages::parse_fbu(msg) {
+            // Which encodings the host sends, and how we took each one, is what
+            // diagnoses the metadata burst (layouts, keyboard source).
+            match &rect {
+                Rect::Cursor(_) => {}
+                Rect::Layout(_) => tracing::debug!("rect: display layout"),
+                Rect::MediaBlob(_) => tracing::debug!("rect: media blob"),
+                Rect::RecordKeys(_) => tracing::debug!("rect: record keys"),
+                Rect::KeyboardSource(id) => tracing::debug!("rect: keyboard source {id}"),
+                Rect::Skipped(enc) => tracing::debug!("rect: skipped encoding {enc:#x}"),
+            }
             match rect {
                 Rect::Cursor(c) => {
                     saw_cursor = true;
@@ -141,6 +151,7 @@ impl ControlReader {
                     }
                 }
                 Rect::RecordKeys(k) => tracing::debug!("ignoring late record-key rect ({} bytes)", k.len()),
+                Rect::KeyboardSource(id) => self.shared.sink.emit(Event::KeyboardSource(id.to_owned())),
                 Rect::Skipped(enc) => tracing::trace!("skipped rect encoding {enc}"),
             }
         }

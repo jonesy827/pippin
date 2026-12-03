@@ -13,10 +13,12 @@ pub const HP_ENCODINGS: [i32; 13] =
 pub const ENC_RECORD_KEYS: i32 = 1103;
 pub const ENC_CURSOR: i32 = 1104;
 pub const ENC_DISPLAY_LAYOUT: i32 = 0x451;
+/// The host's keyboard input source, e.g. `com.apple.keylayout.ABC`.
+pub const ENC_KEYBOARD_SOURCE: i32 = 0x455;
 pub const ENC_MEDIA_BLOB: i32 = 1010;
 /// Pseudo-encodings whose payload is `u16 len || data` and which we skip.
-pub const ENC_SKIPPABLE: [i32; 11] =
-    [1010, 1011, 1107, 1109, 1110, 0x3f2, 0x3f3, 0x3ea, 0x453, 0x455, 0x456];
+pub const ENC_SKIPPABLE: [i32; 10] =
+    [1010, 1011, 1107, 1109, 1110, 0x3f2, 0x3f3, 0x3ea, 0x453, 0x456];
 
 pub const BTN_LEFT: u8 = 1 << 0;
 pub const BTN_RIGHT: u8 = 1 << 1;
@@ -182,6 +184,9 @@ pub enum Rect<'a> {
     /// 1010 media blob; carries the 0x1c answer bplist.
     MediaBlob(&'a [u8]),
     RecordKeys(&'a [u8]),
+    /// Identifier of the host's keyboard layout, e.g.
+    /// `com.apple.keylayout.ABC`.
+    KeyboardSource(&'a str),
     Skipped(i32),
 }
 
@@ -209,6 +214,34 @@ pub struct DisplayRect {
     pub y: u16,
     pub w: u16,
     pub h: u16,
+}
+
+/// 0x455 KeyboardInputSource, after the rect's leading `u16` length (which
+/// is the identifier's length plus 8 for this header):
+/// `u16 version (=1) || u32 flags || u16 id_len || id`.
+fn parse_keyboard_source(p: &[u8]) -> Option<&str> {
+    if p.len() < 8 {
+        tracing::debug!("keyboard source rect is {} bytes, too short", p.len());
+        return None;
+    }
+    let version = be16(p, 0);
+    if version != 1 {
+        tracing::debug!("keyboard source rect has version {version:#06x}, not 1");
+        return None;
+    }
+    let id_len = be16(p, 6) as usize;
+    let Some(id) = p.get(8..8 + id_len) else {
+        tracing::debug!("keyboard source rect is {} bytes, too short for its {id_len}-byte id", p.len());
+        return None;
+    };
+    // The id is a bundle-style layout identifier; anything else is not one.
+    if !id.is_ascii() {
+        tracing::debug!("keyboard source id is not ASCII: {id:?}");
+        return None;
+    }
+    // Tolerate a stray NUL or newline, which would spoil the id we match on.
+    let id = std::str::from_utf8(id).ok()?.trim_matches(|c: char| c == '\0' || c.is_whitespace());
+    Some(id)
 }
 
 fn parse_layout(p: &[u8]) -> Option<DisplayLayout> {
@@ -256,6 +289,14 @@ pub fn parse_fbu(msg: &[u8]) -> Vec<Rect<'_>> {
                 Some(d) => Rect::RecordKeys(d),
                 None => break,
             },
+            ENC_KEYBOARD_SOURCE => {
+                let Some(len) = c.u16() else { break };
+                let Some(data) = c.take(len as usize) else { break };
+                match parse_keyboard_source(data) {
+                    Some(id) => Rect::KeyboardSource(id),
+                    None => Rect::Skipped(enc),
+                }
+            }
             ENC_DISPLAY_LAYOUT | ENC_MEDIA_BLOB => {
                 let Some(len) = c.u16() else { break };
                 let Some(data) = c.take(len as usize) else { break };
@@ -368,5 +409,57 @@ mod tests {
             }
             r => panic!("{r:?}"),
         }
+    }
+
+    /// One 0x455 rect as the host sends it: `u16 len || payload`, where the
+    /// rect's own leading `u16` is that length (the id length plus 8).
+    fn keyboard_source_rect(payload: &[u8]) -> Vec<u8> {
+        let mut m = vec![0, 0, 0, 1];
+        m.extend_from_slice(&[0; 8]);
+        m.extend_from_slice(&ENC_KEYBOARD_SOURCE.to_be_bytes());
+        m.extend_from_slice(&(payload.len() as u16).to_be_bytes());
+        m.extend_from_slice(payload);
+        m
+    }
+
+    #[test]
+    fn keyboard_source_from_a_live_session() {
+        // 001f 0001 00000000 0017 "com.apple.keylayout.ABC": the 001f is the
+        // rect's length, then the version, the flags, the id length and the
+        // id.
+        let mut payload = Vec::new();
+        payload.extend_from_slice(&1u16.to_be_bytes());
+        payload.extend_from_slice(&0u32.to_be_bytes());
+        let id = b"com.apple.keylayout.ABC";
+        payload.extend_from_slice(&(id.len() as u16).to_be_bytes());
+        payload.extend_from_slice(id);
+        assert_eq!(payload.len(), 0x001f);
+        let m = keyboard_source_rect(&payload);
+        match &parse_fbu(&m)[..] {
+            [Rect::KeyboardSource(id)] => assert_eq!(*id, "com.apple.keylayout.ABC"),
+            r => panic!("{r:?}"),
+        }
+    }
+
+    #[test]
+    fn keyboard_source_rejects_bad_payloads() {
+        let base = |version: u16, id: &[u8]| {
+            let mut p = Vec::new();
+            p.extend_from_slice(&version.to_be_bytes());
+            p.extend_from_slice(&0u32.to_be_bytes());
+            p.extend_from_slice(&(id.len() as u16).to_be_bytes());
+            p.extend_from_slice(id);
+            p
+        };
+        let skipped = |p: Vec<u8>| {
+            matches!(&parse_fbu(&keyboard_source_rect(&p))[..], [Rect::Skipped(e)] if *e == ENC_KEYBOARD_SOURCE)
+        };
+        // Version 2 is not the marker we know.
+        assert!(skipped(base(2, b"com.apple.keylayout.ABC")));
+        // A non-ASCII id is not a layout identifier.
+        assert!(skipped(base(1, &[0x63, 0x6f, 0xff])));
+        // Truncated: the id does not fit the payload.
+        assert!(skipped(base(1, b"com.apple.keylayout.ABC")[..12].to_vec()));
+        assert!(skipped(Vec::new()));
     }
 }
