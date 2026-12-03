@@ -4,6 +4,7 @@
 mod controls;
 pub mod dialog;
 mod keymap;
+mod option_keys;
 mod reconnect;
 mod render;
 
@@ -16,7 +17,7 @@ use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
-use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
+use winit::keyboard::{Key, KeyCode, ModifiersState, PhysicalKey};
 use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
 use winit::platform::run_on_demand::EventLoopExtRunOnDemand;
 use winit::window::{Fullscreen, CursorIcon, CustomCursor, Window, WindowAttributes, WindowId};
@@ -97,6 +98,9 @@ struct App {
     buttons: u8,
     scroll_accum: f64,
     modifiers: ModifiersState,
+    /// The host's keyboard layout, e.g. `com.apple.keylayout.ABC`; picks the
+    /// Option-plane characters Alt sends.
+    keyboard_source: Option<String>,
     /// Keysym sent for each held physical key, so releases match presses
     /// even if modifiers changed in between.
     pressed: HashMap<KeyCode, u32>,
@@ -241,6 +245,23 @@ impl App {
         } else {
             ev.logical_key.clone()
         };
+        // The host types a keysym in the plane of *its* layout that holds it,
+        // so Alt only reaches the Mac as Option by sending the Option-plane
+        // character. Keys with no character there (Tab, arrows, dead keys on
+        // an unbundled layout) keep the base key.
+        let option_char = self
+            .keyboard_source
+            .as_deref()
+            .filter(|_| m.alt_key())
+            .and_then(|layout| option_keys::option_char(layout, code, m.shift_key()));
+        tracing::debug!(
+            "{code:?} with Alt: {}",
+            if option_char.is_some() { "the host layout's Option plane" } else { "the base key" }
+        );
+        let logical = match option_char {
+            Some(c) => Key::Character(c.to_string().into()),
+            None => logical,
+        };
         let Some(ks) = keymap::keysym(ev.physical_key, &logical, self.opts.swap_ctrl_cmd) else {
             return;
         };
@@ -305,6 +326,9 @@ impl App {
         // Process-wide, so events left queued by a previous viewer run on
         // the shared event loop can't match a new session.
         self.generation = NEXT_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        // The host announces its layout again; until it does, Alt sends base
+        // keys rather than guess at the previous session's layout.
+        self.keyboard_source = None;
         let sink = ProxySink { proxy: self.proxy.clone(), generation: self.generation };
         let cfg = Config { resumed: self.reconnector.reconnecting(), ..self.cfg.clone() };
         self.session = Some(Session::start(cfg, req, Arc::new(sink)));
@@ -423,6 +447,20 @@ impl ApplicationHandler<Tagged> for App {
                     self.set_cursor(el, c);
                 }
             },
+            Event::KeyboardSource(id) => {
+                if self.keyboard_source.as_deref() != Some(id.as_str()) {
+                    // Also how the user's own layout is learned.
+                    if option_keys::is_supported(&id) {
+                        tracing::info!("host keyboard layout: {id} (Alt sends its Option characters)");
+                    } else {
+                        tracing::warn!(
+                            "host keyboard layout: {id}, whose Option characters are not bundled; \
+                             Alt+key sends the plain key"
+                        );
+                    }
+                    self.keyboard_source = Some(id);
+                }
+            }
             Event::Closed(reason) => {
                 self.error = reason;
                 el.exit();
@@ -499,12 +537,18 @@ impl ApplicationHandler<Tagged> for App {
                     }
                 }
                 let decoder = self.session.as_ref().map_or("", Session::decoder);
+                let (layout, layout_supported) = match self.keyboard_source.as_deref() {
+                    Some(id) => (id, option_keys::is_supported(id)),
+                    None => ("unknown", false),
+                };
                 let retina = self.window.as_ref().is_some_and(|w| self.backing_scale(w.scale_factor()) >= 2.0);
                 if let (Some(r), Some(w)) = (&mut self.renderer, &self.window) {
                     let view = controls::View {
                         status: &self.status,
                         connected: self.status == "Connected",
                         decoder: if decoder.is_empty() { "waiting for video" } else { decoder },
+                        layout,
+                        layout_supported,
                         half: self.cfg.op.lock().render_scale < 1.0,
                         retina,
                         fullscreen: w.fullscreen().is_some(),
@@ -609,6 +653,7 @@ pub fn run(event_loop: &mut EventLoop<Tagged>, cfg: Config, opts: Options) -> Re
         buttons: 0,
         scroll_accum: 0.0,
         modifiers: ModifiersState::empty(),
+        keyboard_source: None,
         pressed: HashMap::new(),
         cursors: HashMap::new(),
         remote_cursor: None,

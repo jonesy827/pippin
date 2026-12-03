@@ -2,7 +2,9 @@
 //!
 //! Printable keys are sent as the character the local layout produced, so
 //! AZERTY/Dvorak etc. type what the user sees. On the Mac, Super is Command
-//! and Meta (which the Alt key sends) is Option.
+//! and Meta (which the Alt key sends) is Option; Alt also swaps in the
+//! Option-plane character from [`super::option_keys`], because the host types
+//! a keysym in the plane of its own layout that holds it.
 
 use winit::keyboard::{Key, KeyCode, NamedKey, PhysicalKey};
 

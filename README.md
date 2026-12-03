@@ -108,6 +108,12 @@ When prompted interactively, `pippin` offers to save your password to the deskto
 | `--swap-ctrl-cmd` | Map `Ctrl` to `⌘`. By default, `Super` is `⌘` and `Alt` is `⌥`. |
 | `-v`, `-vv` | Enable debug or trace logging (passwords and clipboard contents are never logged). |
 
+## Keyboard
+
+Printable keys are sent as the character your local layout produces, so a non-US local layout types what you see. On the Mac, `Super` is `⌘` and `Alt` is `⌥`; `--swap-ctrl-cmd` maps `Ctrl` to `⌘` instead.
+
+macOS applies `⌥` only to the characters its own layout has for it, so `Alt` sends the key's character in the Option plane of the Mac's layout: `Alt+1` types `¡` and `Alt+Shift+1` types `⁄` on a U.S. layout. `pippin` learns that layout when the session starts (the learned identifier is logged) and supports the `U.S.`, `ABC` and `Canadian` layouts; any other layout sends the plain key, and so do Option cells that hold a dead key. Keys with no Option character, such as Tab and the arrows, are sent with `⌥` held as before.
+
 ## Session Toolbar
 
 A small handle rests at the top of the viewer. Point at it to expand the toolbar:

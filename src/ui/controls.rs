@@ -40,6 +40,12 @@ pub(super) struct View<'a> {
     pub status: &'a str,
     pub connected: bool,
     pub decoder: &'a str,
+    /// The host's keyboard layout, which picks the Option-plane characters
+    /// Alt sends.
+    pub layout: &'a str,
+    /// Whether [`layout`]'s Option Plane is bundled; Alt falls back to the
+    /// plain key when it is not.
+    pub layout_supported: bool,
     pub half: bool,
     /// The window has a 2× backing scale, so half resolution keeps the Mac's
     /// layout; at 1× the Mac's desktop gets larger instead.
@@ -371,6 +377,10 @@ fn info_tip(ui: &mut Ui, view: &View) {
         ui.colored_label(Color32::from_rgb(0xe0, 0xa0, 0x30), view.status);
     }
     ui.weak(format!("Decoder: {}", view.decoder));
+    ui.weak(format!("Host layout: {}", view.layout));
+    if !view.layout_supported {
+        ui.weak("Alt is sent without a ⌥ character: this layout is not bundled.");
+    }
     ui.separator();
     egui::Grid::new("shortcuts").num_columns(2).spacing([12.0, 2.0]).show(ui, |ui| {
         ui.strong("Ctrl+Alt+Enter");
@@ -499,6 +509,8 @@ mod display_tests {
             status: "Connected",
             connected: true,
             decoder: "software",
+            layout: "com.apple.keylayout.ABC",
+            layout_supported: true,
             half: false,
             retina,
             fullscreen: false,
