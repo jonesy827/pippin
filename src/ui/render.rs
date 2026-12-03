@@ -90,7 +90,34 @@ pub struct Viewport {
     pub h: f32,
 }
 
+/// Coverage of the current textures by pictures from this attempt. Count rows
+/// because the last tile can be clipped and a texture rebuild erases all tiles.
+#[derive(Default)]
+struct StartupCoverage {
+    rows: Vec<bool>,
+    first_presented: bool,
+    announced: Option<(u32, u32)>,
+}
+
+impl StartupCoverage {
+    fn uploaded(&mut self, y: u32, end: u32, height: u32) {
+        self.rows.resize(height as usize, false);
+        self.rows[y as usize..end as usize].fill(true);
+    }
+
+    fn complete(&self, known_canvas: bool) -> bool {
+        known_canvas && !self.rows.is_empty() && self.rows.iter().all(|&row| row)
+    }
+
+    fn presented(&mut self, known_canvas: bool) -> (bool, bool) {
+        let first = !self.first_presented && self.rows.iter().any(|&row| row);
+        self.first_presented |= first;
+        (first, self.complete(known_canvas))
+    }
+}
+
 pub struct Renderer {
+    startup: Option<(crate::Startup, StartupCoverage)>,
     pub controls: Controls,
     surface: wgpu::Surface<'static>,
     device: wgpu::Device,
@@ -222,6 +249,7 @@ impl Renderer {
         });
         let controls = Controls::new(&window, &device, view_format);
         Ok(Self {
+            startup: None,
             controls,
             surface,
             device,
@@ -237,6 +265,16 @@ impl Renderer {
         })
     }
 
+    pub fn begin_startup(&mut self, startup: crate::Startup) {
+        self.startup = Some((startup, StartupCoverage::default()));
+    }
+
+    /// A host can stream without announcing its canvas size. In that case
+    /// dismiss the progress indicator as soon as fresh video is presented.
+    pub fn waiting_for_desktop(&self) -> bool {
+        self.startup.as_ref().is_some_and(|(_, c)| !c.first_presented || c.announced.is_some())
+    }
+
     pub fn resize(&mut self, width: u32, height: u32) {
         if width == 0 || height == 0 {
             return;
@@ -248,6 +286,9 @@ impl Renderer {
 
     pub fn set_canvas(&mut self, width: u32, height: u32) {
         self.canvas = Some((width, height));
+        if let Some((_, coverage)) = &mut self.startup {
+            coverage.announced = self.canvas;
+        }
         if self.planes.as_ref().is_some_and(|p| p.width != width || p.height != height) {
             // Recreated at the new size by the next picture.
             self.planes = None;
@@ -335,6 +376,9 @@ impl Renderer {
                 && (0..n).all(|i| p.sizes[i] == (pic.plane(i).width, tex_h(pic.plane(i))))
         });
         if !fits {
+            if let Some((_, coverage)) = &mut self.startup {
+                coverage.rows.clear();
+            }
             let sizes: Vec<_> = (0..n).map(|i| (pic.plane(i).width, tex_h(pic.plane(i)))).collect();
             tracing::debug!("canvas textures {}x{}, {:?} {sizes:?}", pic.width, height, pic.layout);
             self.planes = Some(self.make_planes(pic.width, height, pic.layout, sizes));
@@ -348,6 +392,9 @@ impl Renderer {
                 continue;
             }
             let rows = h.min(tex_h - y0);
+            if i == 0 && let Some((_, coverage)) = &mut self.startup {
+                coverage.uploaded(y0, y0 + rows, tex_h);
+            }
             let row_bytes = w * pic.layout.texel_bytes(i);
             self.queue.write_texture(
                 wgpu::TexelCopyTextureInfo {
@@ -372,7 +419,15 @@ impl Renderer {
         Some(Viewport { x: ((ww - w) / 2.0).floor(), y: ((wh - h) / 2.0).floor(), w, h })
     }
 
-    pub fn render(&mut self, window: &Window, view: View) -> Actions {
+    pub fn render(&mut self, window: &Window, mut view: View) -> Actions {
+        let dimensions = self.planes.as_ref().map(|p| (p.width, p.height));
+        let known_canvas = self.startup.as_ref().is_some_and(|(_, c)| c.announced.is_some() && c.announced == dimensions);
+        // Leave the first useful presentation unobscured, including when
+        // the host sends video without announcing a canvas.
+        if view.progress.is_some() && let Some((_, c)) = &self.startup
+            && (c.complete(known_canvas) || (c.announced.is_none() && c.rows.iter().any(|&r| r))) {
+            view.progress = None;
+        }
         let (mut out, actions) = self.controls.ui(window, view);
         let jobs = self.controls.ctx.tessellate(out.shapes, out.pixels_per_point);
         for (id, deltas) in out.textures_delta.set.drain() {
@@ -406,6 +461,7 @@ impl Renderer {
             ..Default::default()
         });
         let mut enc = self.device.create_command_encoder(&Default::default());
+        let mut drew_canvas = false;
         {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("canvas"),
@@ -424,6 +480,7 @@ impl Renderer {
                     pass.set_pipeline(if self.dimmed { dim } else { normal });
                     pass.set_bind_group(0, &p.bind_group, &[]);
                     pass.draw(0..3, 0..1);
+                    drew_canvas = true;
                 }
         }
         let extra = self.controls.gpu.update_buffers(&self.device, &self.queue, &mut enc, &jobs, &screen);
@@ -440,9 +497,40 @@ impl Renderer {
         }
         self.queue.submit(extra.into_iter().chain([enc.finish()]));
         self.queue.present(frame);
+        if drew_canvas && let Some((startup, coverage)) = &mut self.startup {
+            let (first, complete) = coverage.presented(known_canvas);
+            if first {
+                startup.mark("first_tile_presented");
+            }
+            if complete {
+                startup.mark("first_desktop_presented");
+                self.startup = None;
+            }
+        }
         for id in out.textures_delta.free.drain() {
             self.controls.gpu.free_texture(&id);
         }
         actions
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::StartupCoverage;
+
+    #[test]
+    fn startup_requires_presented_rows_from_the_current_textures() {
+        let mut coverage = StartupCoverage::default();
+        assert_eq!(coverage.presented(true), (false, false)); // reconnect redraw
+        coverage.uploaded(4, 7, 7); // clipped bottom tile arrives first
+        assert_eq!(coverage.presented(true), (true, false));
+        coverage.uploaded(4, 7, 7);
+        assert_eq!(coverage.presented(true), (false, false));
+        coverage.rows.clear(); // texture layout changed
+        coverage.uploaded(0, 4, 7);
+        assert_eq!(coverage.presented(true), (false, false));
+        coverage.uploaded(4, 7, 7);
+        assert_eq!(coverage.presented(false), (false, false)); // size still inferred
+        assert_eq!(coverage.presented(true), (false, true));
     }
 }

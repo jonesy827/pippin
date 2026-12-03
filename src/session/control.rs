@@ -25,6 +25,7 @@ pub(super) struct ControlReader {
     clipboard: Reassembler,
     cursors: HashMap<u32, CursorShape>,
     backing: Option<(u16, u16)>,
+    awaiting_initial_answer: bool,
 }
 
 /// Inflates a cursor bitmap (BGRA pixels followed by an alpha mask) into RGBA.
@@ -55,6 +56,7 @@ impl ControlReader {
         control: Arc<Control>,
         clipboard_out: Sender<clipboard::Content>,
         feedback: Sender<Feedback>,
+        awaiting_initial_answer: bool,
     ) -> Self {
         Self {
             shared,
@@ -64,6 +66,7 @@ impl ControlReader {
             clipboard: Reassembler::default(),
             cursors: HashMap::new(),
             backing: None,
+            awaiting_initial_answer,
         }
     }
 
@@ -132,6 +135,9 @@ impl ControlReader {
                 Rect::Layout(l) => self.layout(l),
                 Rect::MediaBlob(data) => {
                     if let Some(c) = parse_answer(data).filter(|c| !c.is_degenerate()) {
+                        if std::mem::take(&mut self.awaiting_initial_answer) {
+                            self.shared.startup.mark("media_answer");
+                        }
                         tracing::info!("encoder canvas {}x{} in {} tiles", c.width, c.height, c.tiles);
                         if c.tiles > 0 {
                             self.shared.tiles.store(c.tiles, Ordering::Relaxed);

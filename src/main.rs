@@ -21,7 +21,8 @@ use std::io::{BufRead, IsTerminal};
 use std::net::{Ipv4Addr, SocketAddr, ToSocketAddrs};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
 use clap::Parser;
@@ -29,6 +30,24 @@ use clap::Parser;
 use proto::handshake::SessionMode;
 use rtp::assembler::HoldMode;
 use video::decoder::DecoderKind;
+
+/// One monotonic origin per connection attempt, including retries in the same window.
+#[derive(Clone, Copy)]
+pub(crate) struct Startup {
+    generation: u64,
+    start: Instant,
+}
+
+impl Startup {
+    fn begin() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Self { generation: NEXT.fetch_add(1, Ordering::Relaxed), start: Instant::now() }
+    }
+
+    fn mark(self, stage: &'static str) {
+        tracing::debug!(attempt = self.generation, elapsed_ms = self.start.elapsed().as_millis() as u64, stage, "startup");
+    }
+}
 
 #[derive(Parser)]
 #[command(version, about = "Connect to a Mac's built-in Screen Sharing in high-performance mode")]
@@ -321,6 +340,7 @@ fn connect(
     save: bool,
     from_dialog: bool,
 ) -> Result<Outcome> {
+    let startup = Startup::begin();
     let host = match resolve_ipv4(host_name, cli.port) {
         Ok(h) => h,
         Err(e) if from_dialog => return Ok(Outcome::Retry { msg: format!("{e:#}"), wrong_password: false }),
@@ -353,6 +373,7 @@ fn connect(
             .ok()
     };
     let cfg = session::Config {
+        startup,
         host,
         port: cli.port,
         user: user.to_owned(),
