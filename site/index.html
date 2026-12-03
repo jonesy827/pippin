@@ -103,6 +103,24 @@
   }
   .term .p { color: var(--apple); user-select: none; }
 
+  .noinstall { list-style: none; padding: 0; margin: -12px 0 30px; display: flex; flex-wrap: wrap; gap: 8px 10px; }
+  .noinstall li {
+    display: inline-flex; align-items: center; gap: 7px; font-size: 14.5px; font-weight: 600;
+    padding: 6px 12px 6px 9px; border-radius: 99px;
+    background: color-mix(in srgb, var(--apple) 16%, transparent); color: var(--leaf);
+  }
+  @media (prefers-color-scheme: dark) { .noinstall li { color: var(--apple); } }
+  .noinstall svg { width: 16px; height: 16px; flex: none; }
+
+  /* Demo video */
+  .demo { padding-bottom: 72px; }
+  .demo figure { margin: 0; border-radius: var(--radius); overflow: hidden; background: var(--slate); box-shadow: 0 24px 60px rgba(43,52,64,.28); }
+  .demo .bar { display: flex; gap: 7px; padding: 11px 14px; }
+  .demo .bar i { width: 11px; height: 11px; border-radius: 50%; background: #4a5563; }
+  .demo video { display: block; width: 100%; height: auto; background: #000; }
+  .demo figcaption { color: var(--muted); font-size: 14.5px; text-align: center; margin-top: 14px; }
+  [hidden] { display: none !important; }
+
   /* Sections */
   section { padding: 72px 0; border-top: 1px solid var(--line); }
   h2 { font-size: 32px; letter-spacing: -.02em; margin: 0 0 12px; line-height: 1.2; }
@@ -195,9 +213,14 @@
     <h1>Your Mac's fastest screen sharing, now on Linux.</h1>
     <p class="lede">
       <strong>pippin</strong> brings macOS High-Performance Screen Sharing to Linux.
-      Low-latency, color-accurate sessions straight to your Mac's built-in Screen Sharing
-      server, with nothing extra to install on macOS.
+      It talks to the server already built into every Mac, so there's nothing to install
+      on macOS.
     </p>
+    <ul class="noinstall">
+      <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>No Mac app</li>
+      <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>No helper or agent</li>
+      <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>Built into macOS</li>
+    </ul>
     <div class="cta">
       <a class="btn primary" href="#install">Get pippin</a>
       <a class="btn ghost" href="https://github.com/jonesy827/pippin">View on GitHub →</a>
@@ -206,6 +229,17 @@
   </div>
   <div class="hero-art"><img src="pippin.svg" alt="The pippin icon: a display showing a green apple"></div>
 </header>
+
+<!-- Demo video: drop demo.mp4 (and optionally demo.webm, demo.jpg poster) in site/, then remove `hidden`. -->
+<div class="wrap demo" hidden>
+  <figure>
+    <div class="bar" aria-hidden="true"><i></i><i></i><i></i></div>
+    <video autoplay muted loop playsinline preload="metadata" poster="demo.jpg" aria-label="pippin showing a Mac desktop in a window on Linux">
+      <source src="demo.webm" type="video/webm">
+      <source src="demo.mp4" type="video/mp4">
+    </video>
+  </figure>
+</div>
 
 <section id="features">
   <div class="wrap">
@@ -248,8 +282,8 @@
 
 <section id="start">
   <div class="wrap">
-    <h2>Connect in two steps</h2>
-    <p class="sub">No third-party software on the Mac. pippin talks to the Screen Sharing server macOS already ships.</p>
+    <h2>Nothing to install on your Mac</h2>
+    <p class="sub">pippin talks to the Screen Sharing server that ships with macOS. No app or background agent on the Mac: flip one switch, then connect from Linux.</p>
     <div class="steps">
       <div class="step">
         <h3>Turn on Screen Sharing</h3>
