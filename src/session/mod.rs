@@ -242,6 +242,8 @@ pub struct Shared {
     udp: Mutex<Vec<UdpSocket>>,
     op: SharedOp,
     metrics: metrics::Metrics,
+    /// The feedback thread's channel, for [`Session::request_keyframe`].
+    feedback: OnceLock<Sender<Feedback>>,
 }
 
 impl Shared {
@@ -307,6 +309,7 @@ impl Session {
             udp: Mutex::new(Vec::new()),
             op: cfg.op.clone(),
             metrics: metrics::Metrics::default(),
+            feedback: OnceLock::new(),
         });
         let threads = Arc::new(Mutex::new(Vec::new()));
         let session = Session { shared: shared.clone(), threads: threads.clone() };
@@ -356,6 +359,14 @@ impl Session {
     pub fn pointer(&self, buttons: u8, x: u16, y: u16) {
         if let Some(c) = self.control() {
             c.send(&messages::encrypted_pointer_event(&c.record_key, buttons, x, y));
+        }
+    }
+
+    /// Asks the host for a keyframe, e.g. after the viewer cleared its
+    /// picture. Does nothing before the media is set up.
+    pub fn request_keyframe(&self) {
+        if let Some(fb) = self.shared.feedback.get() {
+            let _ = fb.send(Feedback::Keyframe(None, KeyframeCause::Other));
         }
     }
 
@@ -604,6 +615,7 @@ fn run(cfg: Config, display: DisplayRequest, shared: Arc<Shared>, threads: &Mute
     }
 
     let (fb_tx, fb_rx): (Sender<Feedback>, Receiver<Feedback>) = crossbeam_channel::unbounded();
+    let _ = shared.feedback.set(fb_tx.clone());
     let (dec_tx, dec_rx) = crossbeam_channel::bounded(256);
     let (clip_tx, clip_rx) = crossbeam_channel::unbounded();
 
