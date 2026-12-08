@@ -24,7 +24,8 @@ pub(super) struct ControlReader {
     feedback: Sender<Feedback>,
     clipboard: Reassembler,
     cursors: HashMap<u32, CursorShape>,
-    backing: Option<(u16, u16)>,
+    /// Points and pixels of the last display layout.
+    backing: Option<((u16, u16), (u16, u16))>,
     awaiting_initial_answer: bool,
 }
 
@@ -203,8 +204,10 @@ impl ControlReader {
         if l.backing.0 == 0 || l.backing.1 == 0 {
             return;
         }
-        let changed = self.backing.is_some_and(|b| b != l.backing);
-        self.backing = Some(l.backing);
+        // A new mode with the same pixels (1920x1080 at 2x to 3840x2160
+        // at 1x) also stops the encoder, so the points count too.
+        let changed = self.backing.is_some_and(|b| b != (l.scaled, l.backing));
+        self.backing = Some((l.scaled, l.backing));
         if changed {
             // The encoder stops after a geometry change until the media
             // session is offered again.
