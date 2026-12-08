@@ -635,6 +635,7 @@ struct DecodeLoop {
     last_input: Instant,
     gather: GatherStats,
     stats: DecodeStats,
+    trace: TileTrace,
     /// PIPPIN_DUMP_HEVC: every access unit fed to the decoder, as Annex B,
     /// for offline analysis (ffmpeg -bsf:v trace_headers) and benchmarks.
     dump: Option<std::io::BufWriter<std::fs::File>>,
@@ -745,6 +746,107 @@ impl DecodeStats {
     }
 }
 
+/// What happened to each tile's access units in the last second, for
+/// finding glitches. All of it is debug output: a line per second, and
+/// single events as they happen.
+struct TileTrace {
+    since: Instant,
+    tiles: Vec<TileCount>,
+    /// Last DONL published per tile, to see a picture go back in order.
+    last_donl: Vec<Option<u16>>,
+    /// When the decoder started waiting for a keyframe, and on which tile.
+    waiting_since: Option<(Instant, usize)>,
+}
+
+#[derive(Default, Clone, Copy)]
+struct TileCount {
+    /// Access units in, of them incomplete (lost packets), dropped while
+    /// waiting for a keyframe, rejected by the decoder.
+    aus: u32,
+    incomplete: u32,
+    skipped: u32,
+    failed: u32,
+    irap: u32,
+    /// Pictures out, damaged (missing references), out of order.
+    pictures: u32,
+    damaged: u32,
+    backwards: u32,
+}
+
+impl TileTrace {
+    fn new() -> Self {
+        Self { since: Instant::now(), tiles: Vec::new(), last_donl: Vec::new(), waiting_since: None }
+    }
+
+    fn tile(&mut self, t: usize) -> &mut TileCount {
+        if self.tiles.len() <= t {
+            self.tiles.resize(t + 1, TileCount::default());
+        }
+        &mut self.tiles[t]
+    }
+
+    /// The decoder now waits for a keyframe (`tile`'s access unit was the
+    /// cause).
+    fn wait_for_keyframe(&mut self, tile: usize, why: &str, donl: Option<u16>) {
+        if self.waiting_since.is_none() {
+            tracing::debug!("tile {tile} {why} (DONL {donl:?}); dropping until a keyframe");
+            self.waiting_since = Some((Instant::now(), tile));
+        }
+    }
+
+    fn keyframe(&mut self, tile: usize) {
+        self.tile(tile).irap += 1;
+        if let Some((t, from)) = self.waiting_since.take() {
+            tracing::debug!(
+                "keyframe on tile {tile} after {:.0} ms (waiting since tile {from})",
+                t.elapsed().as_secs_f64() * 1000.0
+            );
+        }
+    }
+
+    /// A picture is shown for `tile`.
+    fn picture(&mut self, tile: usize, donl: Option<u16>, damaged: bool) {
+        let c = self.tile(tile);
+        c.pictures += 1;
+        c.damaged += damaged as u32;
+        if damaged {
+            tracing::debug!("tile {tile} picture DONL {donl:?} is damaged (missing references), shown");
+        }
+        if self.last_donl.len() <= tile {
+            self.last_donl.resize(tile + 1, None);
+        }
+        if let (Some(d), Some(last)) = (donl, self.last_donl[tile])
+            && (d.wrapping_sub(last) as i16) <= 0
+        {
+            self.tile(tile).backwards += 1;
+            tracing::debug!("tile {tile} picture went back in order: DONL {d} after {last}");
+        }
+        if donl.is_some() {
+            self.last_donl[tile] = donl;
+        }
+    }
+
+    fn log_if_due(&mut self) {
+        if self.since.elapsed() < Duration::from_secs(1) || self.tiles.is_empty() {
+            return;
+        }
+        let parts: Vec<String> = self
+            .tiles
+            .iter()
+            .enumerate()
+            .map(|(t, c)| {
+                format!(
+                    "{t}: in {} out {} irap {} lost {} skip {} fail {} dmg {} back {}",
+                    c.aus, c.pictures, c.irap, c.incomplete, c.skipped, c.failed, c.damaged, c.backwards
+                )
+            })
+            .collect();
+        tracing::debug!("tiles: {}", parts.join(" | "));
+        self.since = Instant::now();
+        self.tiles.iter_mut().for_each(|c| *c = TileCount::default());
+    }
+}
+
 impl DecodeLoop {
     /// Reopens the decoder on the current backend, or on the ones after it
     /// when `next` is set (the current one can't handle the stream).
@@ -775,6 +877,7 @@ impl DecodeLoop {
         for nal in au.nalus.iter().filter(|n| hevc::is_param_set(n)) {
             self.params.absorb(nal);
         }
+        self.trace.tile(tile).aus += 1;
         let conceal = self.shared.op().after_loss == AfterLoss::Conceal;
         if !conceal && self.lossy {
             // Switched to idr during a loss: drop until the keyframe.
@@ -782,8 +885,10 @@ impl DecodeLoop {
             self.awaiting_idr = true;
         }
         if !au.complete {
+            self.trace.tile(tile).incomplete += 1;
             self.loss_keyframe(tile, self.epoch, KeyframeCause::Gap);
             if !conceal {
+                self.trace.wait_for_keyframe(tile, "lost packets", au.donl);
                 self.awaiting_idr = true;
                 return;
             }
@@ -805,7 +910,11 @@ impl DecodeLoop {
             m.irap_follow_bytes.fetch_add(bytes, Ordering::Relaxed);
         }
         if self.awaiting_idr && !irap {
+            self.trace.tile(tile).skipped += 1;
             return;
+        }
+        if irap {
+            self.trace.keyframe(tile);
         }
         let mut annexb = Vec::with_capacity(au.nalus.iter().map(|n| n.len() + 4).sum::<usize>() + 256);
         if irap {
@@ -846,9 +955,11 @@ impl DecodeLoop {
         self.stats.record(slices, pictures.len(), took);
         self.shared.metrics.decoded(took);
         if !ok {
+            self.trace.tile(tile).failed += 1;
             if conceal {
                 self.lossy = true;
             } else {
+                self.trace.wait_for_keyframe(tile, "rejected by the decoder", au.donl);
                 self.awaiting_idr = true;
             }
             // A concealed incomplete access unit failing is the same loss,
@@ -884,6 +995,7 @@ impl DecodeLoop {
         for p in pictures {
             self.publish(p);
         }
+        self.trace.log_if_due();
     }
 
     fn publish(&mut self, pic: Picture) {
@@ -895,6 +1007,7 @@ impl DecodeLoop {
         }
         self.shared.metrics.picture(tile, epoch, self.shared.clock.now_ms(), Instant::now());
         self.shared.metrics.shown(concealed);
+        self.trace.picture(tile, donl, pic.damaged);
         if pic.damaged {
             if recovered {
                 self.shared.recovered_damaged.fetch_add(1, Ordering::Relaxed);
@@ -997,6 +1110,7 @@ pub(super) fn decoder(shared: Arc<Shared>, rx: Receiver<DecoderMsg>, fb: Sender<
         last_input: Instant::now(),
         gather: GatherStats::new(),
         stats: DecodeStats::new(),
+        trace: TileTrace::new(),
         dump: open_dump(),
         dead: false,
     };
