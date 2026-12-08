@@ -63,6 +63,9 @@ pub struct Config {
     pub startup: crate::Startup,
     pub host: Ipv4Addr,
     pub port: u16,
+    /// Share the media ports with sessions to other hosts (see
+    /// `--share-ports`). Off, a second session fails to bind them.
+    pub share_ports: bool,
     pub user: String,
     pub password: String,
     pub session_mode: SessionMode,
@@ -458,15 +461,27 @@ fn join_all(threads: &Mutex<Vec<JoinHandle<()>>>) {
     }
 }
 
-fn bind_udp(port: u16) -> Result<UdpSocket> {
+/// Binds a media port. The host sends media to fixed ports whatever port we
+/// send from, so sessions to two hosts need the same ones. With `share` the
+/// socket allows that (SO_REUSEPORT) and is connected to that host: Linux
+/// then gives it that host's packets only. Port 0 accepts any source port.
+fn bind_udp(port: u16, share: Option<Ipv4Addr>) -> Result<UdpSocket> {
     use socket2::{Domain, Protocol, Socket, Type};
     let s = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
     // No SO_REUSEADDR: UDP has no TIME_WAIT to skip, and on Linux it would
     // let a second socket share the port and silently steal the video. A
-    // leftover bind should fail here instead.
+    // leftover bind should fail here instead. Shared ports are safe: each
+    // socket is connected to its own host.
+    if share.is_some() {
+        s.set_reuse_port(true).context("SO_REUSEPORT")?;
+    }
     let _ = s.set_recv_buffer_size(8 << 20);
     s.bind(&SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, port).into())
         .with_context(|| format!("binding UDP port {port} (is another screen-sharing client running?)"))?;
+    if let Some(host) = share {
+        s.connect(&SocketAddrV4::new(host, 0).into())
+            .with_context(|| format!("connecting UDP port {port} to {host}"))?;
+    }
     if let Ok(n) = s.recv_buffer_size()
         && n < 2 << 20 {
             // Only bursts after a switch to 4K have been seen to need more.
@@ -492,8 +507,9 @@ fn run(cfg: Config, display: DisplayRequest, shared: Arc<Shared>, threads: &Mute
 
     // The media burst starts right after the answer, so the UDP sockets
     // must exist before the handshake.
-    let ctrl_sock = bind_udp(cfg.port)?;
-    let video_sock = bind_udp(cfg.port + 1)?;
+    let share = cfg.share_ports.then_some(cfg.host);
+    let ctrl_sock = bind_udp(cfg.port, share)?;
+    let video_sock = bind_udp(cfg.port + 1, share)?;
     shared.udp.lock().extend([ctrl_sock.try_clone()?, video_sock.try_clone()?]);
     if shared.stopped() {
         // shutdown() may have closed the list before we filled it.

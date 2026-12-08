@@ -79,6 +79,10 @@ struct Cli {
     forget_password: bool,
     #[arg(long, default_value_t = 5900)]
     port: u16,
+    /// Share the media ports with another pippin that is connected to
+    /// another Mac. Both need this option.
+    #[arg(long)]
+    share_ports: bool,
     /// Share the console user's screen, or open a separate login session.
     #[arg(long, value_enum, default_value_t = SessionMode::Share)]
     session: SessionMode,
@@ -414,6 +418,7 @@ fn connect(
         startup,
         host,
         port: cli.port,
+        share_ports: cli.share_ports,
         user: user.to_owned(),
         password: password.clone(),
         session_mode: cli.session,
