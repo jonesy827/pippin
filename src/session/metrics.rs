@@ -282,6 +282,11 @@ impl Metrics {
         self.concealing.store(concealed, Ordering::Relaxed);
     }
 
+    /// The latest picture published was concealed (smeared after a loss).
+    pub fn concealing(&self) -> bool {
+        self.concealing.load(Ordering::Relaxed)
+    }
+
     /// Whether the picture counts as concealed at `now_ms`; only asked
     /// when it isn't frozen.
     fn concealed(&self, now_ms: u64, last_video_ms: u64) -> bool {
