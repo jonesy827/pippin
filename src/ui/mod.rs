@@ -3,7 +3,7 @@
 
 mod controls;
 pub mod dialog;
-mod keymap;
+pub mod keymap;
 mod reconnect;
 mod render;
 
@@ -46,7 +46,7 @@ pub struct Options {
     /// Backing scale to request; `None` follows the window's scale factor.
     pub scale: Option<f64>,
     pub auto_resize: bool,
-    pub swap_ctrl_cmd: bool,
+    pub modifiers: keymap::ModifierMap,
     /// Start a new session when an established one drops.
     pub reconnect: bool,
 }
@@ -237,7 +237,7 @@ impl App {
         let m = self.modifiers;
         let shortcut = m.control_key() || m.alt_key() || m.super_key();
         let logical = if shortcut { ev.key_without_modifiers() } else { ev.logical_key.clone() };
-        let Some(ks) = keymap::keysym(ev.physical_key, &logical, self.opts.swap_ctrl_cmd) else {
+        let Some(ks) = keymap::keysym(ev.physical_key, &logical, &self.opts.modifiers) else {
             return;
         };
         if let Some(prev) = self.pressed.insert(code, ks)
