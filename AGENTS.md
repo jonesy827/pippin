@@ -25,6 +25,7 @@ Tests marked `--ignored` need hardware or sample data:
 | Test | Needs |
 |---|---|
 | `viewer_controls_render_and_capture_input` | An X server and a GPU or software renderer. Run with `xvfb-run -a cargo test viewer_controls -- --ignored`. Set `PIPPIN_SMOKE_HOVER=1` to keep the toolbar expanded for a screenshot. |
+| `x11_capture_takes_shortcuts_and_pointer` | Xvfb and `xdotool`; it types. Run with `PIPPIN_TEST_ISOLATED=1 xvfb-run -a cargo test x11_capture -- --ignored`, never on a real desktop. |
 | `decodes_sample_streams`, `hw_rejects_unsupported_streams` | Sample HEVC streams in `PIPPIN_TEST_HEVC_DIR` (see `src/video/decoder.rs`). |
 | `bench_threads` | A recorded stream in `PIPPIN_BENCH_HEVC` (record one with `PIPPIN_DUMP_HEVC`). |
 | `plays_on_default_device` | A working audio output. |
@@ -41,6 +42,7 @@ The viewer opens its window before it connects, so the UI can be exercised again
 
 * **The keyboard belongs to the Mac:** Every key, including Esc, goes to the host. The only local shortcuts are in `shortcut()` in `src/ui/controls.rs`, and they use the physical Ctrl and Alt keys even with `--swap-ctrl-cmd`. egui never receives key or IME events.
 * **The pointer is local only over the toolbar:** The toolbar takes the pointer only while it is over the toolbar or dragging it. A button press that starts on the Mac stays with the Mac until it is released.
+* **Captured input is always released:** Capture (`src/ui/capture.rs`) ends on Ctrl+Alt+G, focus loss and the end of a session, and the message naming the shortcut shows even with the toolbar hidden. It starts on a click or a command, never on focus alone, which focus-follows-mouse desktops give on hover.
 * **No idle redraws:** Don't pass `RedrawRequested` to egui; it answers every redraw with another. Pointer movement away from the toolbar must not redraw the window.
 * **Session events are generation-tagged:** Each session gets a new generation, and events from an older one are dropped (`user_event` in `src/ui/mod.rs`). Keep this when adding events.
 * **Don't log secrets:** Passwords and clipboard contents are never logged, at any verbosity.
@@ -49,7 +51,7 @@ The viewer opens its window before it connects, so the UI can be exercised again
 
 * **Protocol:** `src/proto/` holds the RFB control protocol: authentication, the encrypted record layer, messages and media offers. `src/rtp/` holds SRTP, RTCP feedback and HEVC depayloading.
 * **Session:** `src/session/` runs the control and media threads. `operating.rs` holds the quality levers and the commands for `PIPPIN_CONTROL_FIFO`.
-* **Viewer:** `src/ui/` holds the window, input forwarding, rendering, the toolbar (`controls.rs`), the connect dialog and reconnect policy.
+* **Viewer:** `src/ui/` holds the window, input forwarding, rendering, the toolbar (`controls.rs`), input capture (`capture.rs`), the connect dialog and reconnect policy.
 * **Wire format:** `src/interop_tests.rs` pins messages and ciphers byte for byte to vectors from iShareScreen. A wire format change needs a matching vector.
 * **Upstream:** `reference/` is git-ignored. Clone [iShareScreen](https://github.com/renegadelink/iShareScreen) into `reference/iShareScreen` to read the Python reference implementation. It is also AGPL-3.0, so its code can be ported with credit.
 

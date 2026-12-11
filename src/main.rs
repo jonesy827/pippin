@@ -96,6 +96,10 @@ struct Cli {
     /// Send Ctrl as Command and Super as Control.
     #[arg(long)]
     swap_ctrl_cmd: bool,
+    /// Capture input when you click into the Mac: desktop shortcuts go to
+    /// the Mac and the mouse stays in the window until Ctrl+Alt+G.
+    #[arg(long)]
+    capture_on_click: bool,
     /// Video decoder. auto tries CUDA, then VAAPI, then software, and falls
     /// back further if a hardware decoder can't handle the stream.
     #[arg(long, value_enum, default_value_t = DecoderKind::Auto)]
@@ -389,6 +393,7 @@ fn connect(
         scale: cli.scale,
         auto_resize: !cli.no_auto_resize,
         swap_ctrl_cmd: cli.swap_ctrl_cmd,
+        capture_on_click: cli.capture_on_click,
         reconnect: !cli.no_reconnect,
     };
     let result = ui::run(event_loop, cfg, opts);

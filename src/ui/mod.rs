@@ -1,6 +1,7 @@
 //! The viewer window: renders the remote canvas, forwards input and keeps
 //! the host's virtual display sized to the window.
 
+mod capture;
 mod controls;
 pub mod dialog;
 mod keymap;
@@ -23,6 +24,7 @@ use winit::window::{Fullscreen, CursorIcon, CustomCursor, Window, WindowAttribut
 
 use crate::proto::messages::{BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, BTN_SCROLL_DOWN, BTN_SCROLL_UP, DisplayRequest};
 use crate::session::{Config, CursorShape, Event, EventSink, Session};
+use capture::Capture;
 use reconnect::{OnEnd, Reconnector};
 use render::Renderer;
 
@@ -47,6 +49,8 @@ pub struct Options {
     pub scale: Option<f64>,
     pub auto_resize: bool,
     pub swap_ctrl_cmd: bool,
+    /// Clicking into the Mac captures input.
+    pub capture_on_click: bool,
     /// Start a new session when an established one drops.
     pub reconnect: bool,
 }
@@ -105,6 +109,7 @@ struct App {
     local_cursor: bool,
     status: String,
     ui_due: Option<Instant>,
+    capture: Capture,
 }
 
 impl App {
@@ -113,6 +118,50 @@ impl App {
         if let Some(w) = &self.window {
             w.set_fullscreen(if w.fullscreen().is_some() { None } else { Some(Fullscreen::Borderless(None)) });
             w.request_redraw();
+        }
+    }
+
+    fn connected(&self) -> bool {
+        self.status == "Connected"
+    }
+
+    /// Shows a message over the Mac's screen for a moment.
+    fn toast(&mut self, msg: &str) {
+        if let Some(r) = &mut self.renderer {
+            r.controls.toast(msg);
+        }
+        if let Some(w) = &self.window {
+            w.request_redraw();
+        }
+    }
+
+    fn toggle_capture(&mut self) {
+        if !self.capture.active() {
+            return self.start_capture();
+        }
+        if let Some(w) = &self.window {
+            self.capture.released(w);
+        }
+        self.toast("Input released");
+    }
+
+    fn start_capture(&mut self) {
+        // Without a Mac to send it to, capturing would only get in the way.
+        if !self.connected() {
+            return self.toast("Input can be captured once connected");
+        }
+        let Some(w) = &self.window else { return };
+        let msg = match self.capture.start(w) {
+            Some(_) => "Input captured. Press Ctrl+Alt+G to release.",
+            None => "Your desktop doesn't allow capturing input",
+        };
+        self.toast(msg);
+    }
+
+    /// Gives input back without the user asking, e.g. when the session ends.
+    fn end_capture(&mut self) {
+        if let Some(w) = &self.window {
+            self.capture.stop(w);
         }
     }
 
@@ -140,11 +189,15 @@ impl App {
         if actions.fullscreen {
             self.toggle_fullscreen();
         }
+        if actions.capture {
+            self.toggle_capture();
+        }
         if let Some(scale) = actions.render_scale {
             self.cfg.op.lock().render_scale = scale;
             self.send_resize();
         }
         if actions.restart {
+            self.end_capture();
             self.release_all();
             if let Some(s) = self.session.take() {
                 s.shutdown();
@@ -308,6 +361,7 @@ impl App {
 
     /// The session ended; either quit or schedule a fresh one.
     fn session_ended(&mut self, el: &ActiveEventLoop, reason: String, retryable: bool) {
+        self.end_capture();
         let delay = match self.reconnector.ended(retryable) {
             OnEnd::Exit => return self.fail(el, reason),
             OnEnd::GiveUp => {
@@ -445,6 +499,7 @@ impl ApplicationHandler<Tagged> for App {
                 self.release_all();
                 match shortcut {
                     controls::Shortcut::Fullscreen => self.toggle_fullscreen(),
+                    controls::Shortcut::Capture => self.toggle_capture(),
                     controls::Shortcut::Toolbar => {
                         if let Some(r) = &mut self.renderer {
                             r.controls.visible = !r.controls.visible;
@@ -496,14 +551,17 @@ impl ApplicationHandler<Tagged> for App {
                 }
                 let decoder = self.session.as_ref().map_or("", Session::decoder);
                 let retina = self.window.as_ref().is_some_and(|w| self.backing_scale(w.scale_factor()) >= 2.0);
+                let connected = self.connected();
+                let captured = self.capture.captured();
                 if let (Some(r), Some(w)) = (&mut self.renderer, &self.window) {
                     let view = controls::View {
                         status: &self.status,
-                        connected: self.status == "Connected",
+                        connected,
                         decoder: if decoder.is_empty() { "waiting for video" } else { decoder },
                         half: self.cfg.op.lock().render_scale < 1.0,
                         retina,
                         fullscreen: w.fullscreen().is_some(),
+                        captured,
                     };
                     let actions = r.render(w, view);
                     self.apply_controls(actions);
@@ -511,13 +569,25 @@ impl ApplicationHandler<Tagged> for App {
                     self.ui_due = self.renderer.as_ref().and_then(|r| r.controls.repaint_at);
                 }
             }
-            WindowEvent::Focused(false) => self.release_all(),
+            WindowEvent::Focused(false) => {
+                let Some(w) = &self.window else { return };
+                let was_active = self.capture.active();
+                self.capture.focus_lost(w);
+                if was_active {
+                    // The toolbar shows it.
+                    w.request_redraw();
+                }
+                self.release_all();
+            }
             WindowEvent::ModifiersChanged(m) => self.modifiers = m.state(),
             WindowEvent::KeyboardInput { event, is_synthetic: false, .. } => self.key(&event),
             WindowEvent::CursorMoved { .. } => {
                 self.send_pointer(self.buttons);
             }
             WindowEvent::MouseInput { state, button, .. } => {
+                if state == ElementState::Pressed && self.connected() && self.capture.wants_click() {
+                    self.start_capture();
+                }
                 let bit = match button {
                     MouseButton::Left => BTN_LEFT,
                     MouseButton::Right => BTN_RIGHT,
@@ -568,6 +638,7 @@ impl ApplicationHandler<Tagged> for App {
     }
 
     fn exiting(&mut self, _el: &ActiveEventLoop) {
+        self.end_capture();
         if let Some(s) = self.session.take() {
             s.shutdown();
         }
@@ -586,6 +657,7 @@ pub fn run(event_loop: &mut EventLoop<Tagged>, cfg: Config, opts: Options) -> Re
         event_loop.owned_display_handle(),
     )));
     let reconnect = opts.reconnect;
+    let capture = Capture::new(opts.capture_on_click);
     let mut app = App {
         cfg,
         opts,
@@ -611,6 +683,7 @@ pub fn run(event_loop: &mut EventLoop<Tagged>, cfg: Config, opts: Options) -> Re
         local_cursor: false,
         status: "Connecting…".into(),
         ui_due: None,
+        capture,
     };
     event_loop.run_app_on_demand(&mut app)?;
     if let Some(s) = app.session.take() {
