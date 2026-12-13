@@ -25,6 +25,9 @@ pub(super) struct Capture {
     armed: bool,
     active: bool,
     mouse: bool,
+    /// The focus went away while the desktop hadn't answered the keyboard
+    /// request, so probably to its own permission prompt.
+    prompted: bool,
     x11: Option<x11::Grab>,
     /// Kept between captures: it owns a Wayland event queue.
     wayland: Option<wayland::Inhibitor>,
@@ -32,7 +35,7 @@ pub(super) struct Capture {
 
 impl Capture {
     pub fn new(on_click: bool) -> Self {
-        Self { on_click, armed: true, active: false, mouse: false, x11: None, wayland: None }
+        Self { on_click, armed: true, active: false, mouse: false, prompted: false, x11: None, wayland: None }
     }
 
     /// A click on the Mac should start capture.
@@ -53,6 +56,12 @@ impl Capture {
         Some(Captured { keyboard, mouse: self.mouse })
     }
 
+    /// The desktop hasn't answered the keyboard request; it may be asking
+    /// the user.
+    pub fn pending(&mut self) -> bool {
+        self.wayland.as_mut().is_some_and(|w| w.requested() && !w.active())
+    }
+
     /// Captures what it can; `None` if the desktop allowed nothing.
     pub fn start(&mut self, window: &Window) -> Option<Captured> {
         self.mouse = match window.set_cursor_grab(CursorGrabMode::Confined) {
@@ -67,7 +76,7 @@ impl Capture {
         let captured = self.captured()?;
         // A Wayland desktop may still be asking the user, so a request
         // counts as a start even before it is granted.
-        let pending = self.wayland.as_ref().is_some_and(wayland::Inhibitor::requested);
+        let pending = self.pending();
         if !captured.keyboard && !pending {
             tracing::warn!("the desktop doesn't allow capturing its keyboard shortcuts");
         }
@@ -80,10 +89,15 @@ impl Capture {
 
     pub fn stop(&mut self, window: &Window) {
         self.active = false;
+        self.prompted = false;
         self.x11 = None;
         if let Some(w) = &mut self.wayland {
             w.release();
         }
+        self.release_mouse(window);
+    }
+
+    fn release_mouse(&mut self, window: &Window) {
         if std::mem::take(&mut self.mouse)
             && let Err(e) = window.set_cursor_grab(CursorGrabMode::None)
         {
@@ -99,6 +113,12 @@ impl Capture {
 
     /// The window reported losing focus.
     pub fn focus_lost(&mut self, window: &Window) {
+        if self.active && !self.prompted && self.pending() {
+            // Withdrawing the request would close the desktop's prompt.
+            self.prompted = true;
+            self.release_mouse(window);
+            return;
+        }
         self.stop(window);
         // A desktop shortcut on X11 also looks like a focus loss, but the
         // user hasn't left.
@@ -107,6 +127,25 @@ impl Capture {
             unsafe { x11::focused(d, w) }
         });
         self.armed |= !still_focused;
+    }
+
+    /// The window has the focus again. If that follows a permission prompt,
+    /// finishes starting capture and returns true, or gives up if the answer
+    /// wasn't yes.
+    pub fn focus_gained(&mut self, window: &Window) -> bool {
+        if !std::mem::take(&mut self.prompted) {
+            return false;
+        }
+        if let Some(w) = &mut self.wayland {
+            w.sync();
+        }
+        if self.pending() {
+            self.stop(window);
+            self.armed = false;
+            return false;
+        }
+        self.mouse = window.set_cursor_grab(CursorGrabMode::Confined).is_ok();
+        true
     }
 
     fn grab_keyboard(&mut self, window: &Window) {
@@ -242,6 +281,11 @@ mod wayland {
             let qh = self.queue.handle();
             self.request = Some(self.manager.inhibit_shortcuts(&surface, &self.seat, &qh, ()));
             // Compositors that don't ask the user answer right away.
+            self.sync();
+        }
+
+        /// Waits for the compositor's events so far.
+        pub fn sync(&mut self) {
             let _ = self.queue.roundtrip(&mut self.state);
         }
 
@@ -339,7 +383,8 @@ mod display_tests {
     fn x11_capture_takes_shortcuts_and_pointer() {
         assert!(std::env::var_os("PIPPIN_TEST_ISOLATED").is_some(), "run under xvfb-run with PIPPIN_TEST_ISOLATED=1");
         assert!(
-            std::env::var("DISPLAY").is_ok_and(|d| d != ":0" && d != ":1"),
+            // xvfb-run starts counting at 99.
+            std::env::var("DISPLAY").is_ok_and(|d| d.strip_prefix(':').is_some_and(|n| n.parse().is_ok_and(|n: u32| n >= 99))),
             "this looks like a real desktop, not xvfb-run"
         );
         fn xdotool(args: &[&str]) -> String {

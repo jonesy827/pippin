@@ -259,13 +259,14 @@ impl Controls {
             }
         });
         // Away from the toolbar egui's repaints are only for pointer motion
-        // it can't react to; the collapse timer covers any fade-out.
+        // it can't react to; the collapse timer covers any fade-out. A new
+        // message needs a second frame: egui only measures it in the first.
         let near = self.visible && (self.dragging || self.info_open || self.near(self.pointer));
         let delay = out
             .viewport_output
             .get(&egui::ViewportId::ROOT)
             .map(|v| v.repaint_delay)
-            .filter(|_| near);
+            .filter(|_| near || self.toast.is_some());
         // Collapse on time, and keep the status tooltip fresh while expanded.
         let collapse = self
             .expanded_until
@@ -437,6 +438,7 @@ fn info_tip(ui: &mut Ui, view: &View) {
 fn toast(ctx: &egui::Context, msg: &str) {
     egui::Area::new(Id::new("toast"))
         .order(egui::Order::Foreground)
+        .fade_in(false)
         .anchor(Align2::CENTER_TOP, vec2(0.0, 64.0))
         .interactable(false)
         .show(ctx, |ui| {
@@ -680,7 +682,13 @@ mod display_tests {
                 // A message still shows, and takes itself down.
                 r.controls.toast("Input captured. Press Ctrl+Alt+G to release.");
                 r.render(w, view(true));
-                assert!(r.controls.repaint_at.is_some(), "a message should schedule its own removal");
+                let soon = Instant::now() + Duration::from_millis(100);
+                assert!(r.controls.repaint_at.is_some_and(|t| t < soon), "egui hides a new message until its second frame");
+                for _ in 0..3 {
+                    r.render(w, view(true));
+                }
+                let settled = r.controls.repaint_at.expect("a message should schedule its own removal");
+                assert!(settled > Instant::now() + Duration::from_secs(1), "a shown message shouldn't keep redrawing");
                 r.controls.toast.as_mut().unwrap().1 = Instant::now();
                 r.render(w, view(true));
                 assert!(r.controls.toast.is_none());

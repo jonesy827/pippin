@@ -24,7 +24,7 @@ use winit::window::{Fullscreen, CursorIcon, CustomCursor, Window, WindowAttribut
 
 use crate::proto::messages::{BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, BTN_SCROLL_DOWN, BTN_SCROLL_UP, DisplayRequest};
 use crate::session::{Config, CursorShape, Event, EventSink, Session};
-use capture::Capture;
+use capture::{Capture, Captured};
 use reconnect::{OnEnd, Reconnector};
 use render::Renderer;
 
@@ -152,7 +152,10 @@ impl App {
         }
         let Some(w) = &self.window else { return };
         let msg = match self.capture.start(w) {
-            Some(_) => "Input captured. Press Ctrl+Alt+G to release.",
+            Some(Captured { keyboard: true, mouse: true }) => "Input captured. Press Ctrl+Alt+G to release.",
+            Some(Captured { keyboard: true, .. }) => "Keyboard captured. Press Ctrl+Alt+G to release.",
+            Some(_) if self.capture.pending() => "Waiting for your desktop's permission. Press Ctrl+Alt+G to cancel.",
+            Some(_) => "Mouse captured; your desktop keeps its shortcuts. Press Ctrl+Alt+G to release.",
             None => "Your desktop doesn't allow capturing input",
         };
         self.toast(msg);
@@ -578,6 +581,12 @@ impl ApplicationHandler<Tagged> for App {
                     w.request_redraw();
                 }
                 self.release_all();
+            }
+            WindowEvent::Focused(true) => {
+                let Some(w) = &self.window else { return };
+                if self.capture.focus_gained(w) {
+                    self.toast("Input captured. Press Ctrl+Alt+G to release.");
+                }
             }
             WindowEvent::ModifiersChanged(m) => self.modifiers = m.state(),
             WindowEvent::KeyboardInput { event, is_synthetic: false, .. } => self.key(&event),

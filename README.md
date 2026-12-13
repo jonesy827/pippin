@@ -115,7 +115,7 @@ A small handle rests at the top of the viewer. Point at it to expand the toolbar
 
 * **½** streams at half resolution: a quarter of the pixels, so less bandwidth and softer text. On a 2× screen the Mac's layout is unchanged; on a 1× screen the Mac's desktop also appears twice as large.
 * **Fullscreen** toggles borderless fullscreen (also **Ctrl+Alt+Enter**).
-* **Capture input** (the padlock, also **Ctrl+Alt+G**) sends your desktop's own shortcuts, such as `Super` combinations, to the Mac and keeps the mouse in the window. **Ctrl+Alt+G** releases it again; so does switching to another window. Some desktops ask permission first or keep a few shortcuts; **ⓘ** shows if something isn't captured.
+* **Capture input** (the padlock, also **Ctrl+Alt+G**) sends your desktop's own shortcuts, such as `Super` combinations, to the Mac and keeps the mouse in the window. **Ctrl+Alt+G** releases it again; so does switching to another window. Some desktops ask permission first or keep a few shortcuts; **ⓘ** shows if something isn't captured. On X11, release it before you leave: many screen lockers can't lock while input is captured.
 * **Restart** reconnects the session, even with `--no-reconnect`.
 * **ⓘ** shows the connection status, the active decoder and the shortcuts. It turns amber while connecting.
 
