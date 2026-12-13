@@ -49,6 +49,14 @@ impl std::fmt::Debug for Fields {
 }
 
 impl Fields {
+    /// What to do about the keyring password once connected: save it, forget
+    /// it, or (`None`) leave it alone. Only a checkbox unticked by hand
+    /// forgets; one that merely starts out that way may mean the keyring was
+    /// locked when it was asked.
+    pub fn password_choice(&self) -> Option<bool> {
+        (self.remember_password || self.password_choice_made).then_some(self.remember_password)
+    }
+
     /// Ready to connect; an empty password is fine when one is saved.
     fn complete(&self, saved: bool) -> bool {
         !self.host.trim().is_empty() && !self.user.trim().is_empty() && (saved || !self.password.is_empty())
@@ -170,6 +178,38 @@ mod tests {
     }
 
     #[test]
+    fn clicking_the_password_box_from_a_changed_field_does_what_it_shows() {
+        let mut f = fields("mac", "", false);
+        f.password = "pw".into();
+        let mut run = Run::new(f, None, true);
+        run.retype("alice");
+        let pos = run.form.password_box;
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        run.send(vec![egui::Event::PointerMoved(pos)]);
+        run.send(vec![button(true)]);
+        run.send(vec![button(false)]);
+        // It was unticked on screen, so the click ticks it, although the
+        // lookup it triggered would have done so too.
+        assert_eq!(run.lookups.get(), 1);
+        assert_eq!(run.form.fields.password_choice(), Some(true));
+        assert!(run.form.fields.password_choice_made);
+    }
+
+    #[test]
+    fn only_unticking_by_hand_forgets() {
+        let mut f = fields("mac", "bob", false);
+        assert_eq!(f.password_choice(), None);
+        f.password_choice_made = true;
+        assert_eq!(f.password_choice(), Some(false));
+        assert_eq!(fields("mac", "alice", true).password_choice(), Some(true));
+    }
+
+    #[test]
     fn ticks_survive_a_retry() {
         // The keyring has nothing for bob (any more).
         let mut run = Run::new(fields("mac", "bob", true), Some("Wrong user name or password"), true);
@@ -228,6 +268,9 @@ struct Form {
     keyring: bool,
     /// Height of the contents, as of the last layout.
     height: f32,
+    /// Somewhere to click on the password checkbox.
+    #[cfg(test)]
+    password_box: egui::Pos2,
 }
 
 impl Form {
@@ -246,6 +289,8 @@ impl Form {
             looked_up: Default::default(),
             keyring,
             height: 0.0,
+            #[cfg(test)]
+            password_box: Default::default(),
         };
         // Leaves the checkbox as given, so that it survives a failed attempt
         // even when the Mac rejected the saved password and it's gone.
@@ -317,6 +362,9 @@ impl Form {
                 }
                 self.focused = true;
             }
+            // A click on the checkbox can be what takes the focus off a
+            // changed host or user; it's about the tick that was on screen.
+            let shown = self.fields.remember_password;
             // Before the checkbox and Connect act on it. Enter may come while
             // a changed host or user still has the focus.
             if (target_changed || enter) && self.look_up() && !self.fields.password_choice_made {
@@ -330,8 +378,12 @@ impl Form {
             if toggled(ui, f.remember_target, "Remember host and user") {
                 f.remember_target = !f.remember_target;
             }
+            #[cfg(test)]
+            {
+                self.password_box = ui.cursor().left_top() + egui::vec2(8.0, 8.0);
+            }
             if self.keyring && toggled(ui, f.remember_password, "Remember password (in the desktop keyring)") {
-                f.remember_password = !f.remember_password;
+                f.remember_password = !shown;
                 f.password_choice_made = true;
             }
             if let Some(e) = &self.error {

@@ -206,8 +206,9 @@ pub fn after_auth(
 }
 
 /// `after_auth` for the connect dialog, whose checkbox also forgets: ticked
-/// saves, unticked drops whatever is stored for the account. `remember` is
-/// `None` without a usable keyring, when there was no checkbox to tick.
+/// saves, unticked drops whatever is stored for the account, and `None` leaves
+/// it alone. A rejected password is dropped however it got there: it may have
+/// been typed and saved earlier in this same session.
 pub fn after_dialog_auth(
     store: &dyn Store,
     account: &str,
@@ -216,7 +217,13 @@ pub fn after_dialog_auth(
     ok: bool,
     remember: Option<bool>,
 ) {
-    if !ok || remember != Some(false) {
+    if !ok && source != Source::Keyring && !matches!(store.get(account), Ok(Some(p)) if p == password) {
+        return;
+    }
+    if !ok {
+        return after_auth(store, account, password, Source::Keyring, ok, false, || false);
+    }
+    if remember != Some(false) {
         return after_auth(store, account, password, source, ok, remember == Some(true), || false);
     }
     match store.delete(account) {
@@ -397,6 +404,8 @@ mod tests {
         }
         // Except that a stored password the Mac rejected is dropped.
         assert_eq!(after(&stored("old"), "old", Source::Keyring, false, Some(true)), None);
+        // However it got there: typed, saved, and then changed on the Mac.
+        assert_eq!(after(&stored("old"), "old", Source::Dialog, false, Some(true)), None);
         // Accepted and ticked: saved, or left alone if it came from there.
         assert_eq!(after(&stored("old"), "new", Source::Dialog, true, Some(true)), Some("new".into()));
         assert_eq!(after(&stored("old"), "old", Source::Keyring, true, Some(true)), kept);

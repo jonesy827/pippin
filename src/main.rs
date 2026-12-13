@@ -297,7 +297,7 @@ fn dialog_loop(
         let choices = DialogChoices {
             state_file: state_file.clone(),
             remember_target: f.remember_target,
-            remember_password: keyring.then_some(f.remember_password),
+            remember_password: f.password_choice().filter(|_| keyring),
         };
         match connect(event_loop, cli, store, &f.host, &f.user, password, source, false, Some(choices))? {
             Outcome::Done => return Ok(()),
@@ -322,7 +322,7 @@ enum Outcome {
 struct DialogChoices {
     state_file: Option<PathBuf>,
     remember_target: bool,
-    /// `None` without a usable keyring.
+    /// `None` leaves the keyring alone.
     remember_password: Option<bool>,
 }
 

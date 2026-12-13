@@ -90,13 +90,14 @@ fn forget(path: &Path) -> Result<()> {
 }
 
 /// The host and user to start the dialog with. The command line wins, and a
-/// remembered user isn't offered for some other host given there.
+/// remembered user isn't offered for some other host given there. The same
+/// host keeps its remembered spelling, which its keyring entry goes by.
 pub fn prefill(host: Option<&str>, user: Option<&str>, remembered: Option<&Target>) -> (String, String) {
     let same_host = |t: &&Target| host.is_none_or(|h| h.eq_ignore_ascii_case(&t.host));
     let remembered_host = remembered.map(|t| t.host.as_str());
     let remembered_user = remembered.filter(same_host).map(|t| t.user.as_str());
     (
-        host.or(remembered_host).unwrap_or_default().to_owned(),
+        host.filter(|_| remembered.filter(same_host).is_none()).or(remembered_host).unwrap_or_default().to_owned(),
         user.or(remembered_user).unwrap_or_default().to_owned(),
     )
 }
@@ -200,7 +201,7 @@ mod tests {
         check(None, None, ("mac.local", "alice"));
         check(None, Some("bob"), ("mac.local", "bob"));
         check(Some("other"), None, ("other", ""));
-        check(Some("Mac.local"), None, ("Mac.local", "alice"));
+        check(Some("Mac.local"), None, ("mac.local", "alice"));
         check(Some("other"), Some("bob"), ("other", "bob"));
         assert_eq!(prefill(None, None, None), (String::new(), String::new()));
     }
