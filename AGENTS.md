@@ -43,13 +43,14 @@ The viewer opens its window before it connects, so the UI can be exercised again
 * **The pointer is local only over the toolbar:** The toolbar takes the pointer only while it is over the toolbar or dragging it. A button press that starts on the Mac stays with the Mac until it is released.
 * **No idle redraws:** Don't pass `RedrawRequested` to egui; it answers every redraw with another. Pointer movement away from the toolbar must not redraw the window.
 * **Session events are generation-tagged:** Each session gets a new generation, and events from an older one are dropped (`user_event` in `src/ui/mod.rs`). Keep this when adding events.
-* **Don't log secrets:** Passwords and clipboard contents are never logged, at any verbosity.
+* **Don't log secrets:** Passwords and clipboard contents are never logged, at any verbosity. The password is stored only in the keyring, never in the dialog's state file.
 
 ## Where Things Live
 
 * **Protocol:** `src/proto/` holds the RFB control protocol: authentication, the encrypted record layer, messages and media offers. `src/rtp/` holds SRTP, RTCP feedback and HEVC depayloading.
 * **Session:** `src/session/` runs the control and media threads. `operating.rs` holds the quality levers and the commands for `PIPPIN_CONTROL_FIFO`.
 * **Viewer:** `src/ui/` holds the window, input forwarding, rendering, the toolbar (`controls.rs`), the connect dialog and reconnect policy.
+* **Stored details:** `src/credentials.rs` handles passwords and the keyring, `src/remember.rs` the dialog's last-used host and user. The dialog's checkboxes both save and forget, but only from the `on_auth` hook once the Mac accepts the login. Test with temporary XDG directories and without `DBUS_SESSION_BUS_ADDRESS`, so the user's own file and keyring stay untouched.
 * **Wire format:** `src/interop_tests.rs` pins messages and ciphers byte for byte to vectors from iShareScreen. A wire format change needs a matching vector.
 * **Upstream:** `reference/` is git-ignored. Clone [iShareScreen](https://github.com/renegadelink/iShareScreen) into `reference/iShareScreen` to read the Python reference implementation. It is also AGPL-3.0, so its code can be ported with credit.
 

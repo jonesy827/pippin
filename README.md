@@ -91,7 +91,13 @@ Unless `--dialog` is passed, `pippin` checks for your password in the following 
 pass show mac | pippin my-mac.local -u alice --password-stdin
 ```
 
-When prompted interactively, `pippin` offers to save your password to the desktop keyring. You can also pass `--save-password` to save it automatically, or `--forget-password` to remove an existing entry.
+The connect dialog has two separate checkboxes, both off until you tick them:
+* **Remember host and user** fills in the last Mac you connected to the next time the dialog opens. They are stored in `~/.local/state/pippin/last-connection` (or under `$XDG_STATE_HOME`), never with the password.
+* **Remember password** stores the password in your desktop keyring only. It is ticked whenever the keyring already has one for that host and user, and hidden if there is no keyring.
+
+With both ticked, press Enter to connect. Changes take effect once the Mac accepts the login; connecting with a checkbox unticked forgets what it had stored.
+
+When prompted in a terminal, `pippin` offers to save your password to the desktop keyring. You can also pass `--save-password` to save it automatically, or `--forget-password` to remove an existing entry.
 
 ## Options
 

@@ -12,6 +12,7 @@ mod errors;
 #[cfg(test)]
 mod interop_tests;
 mod proto;
+mod remember;
 mod rtp;
 mod session;
 mod ui;
@@ -245,7 +246,7 @@ fn run() -> Result<()> {
         (credentials::Mode::Dialog, ..) => return dialog_loop(&mut event_loop, &cli, &store),
         _ => bail!("the host and --user are required (or use --dialog)"),
     };
-    connect(&mut event_loop, &cli, &store, &host, &user, password, source, save, false).map(drop)
+    connect(&mut event_loop, &cli, &store, &host, &user, password, source, save, None).map(drop)
 }
 
 /// Shows the connect dialog until a session runs or the user cancels; any
@@ -255,19 +256,22 @@ fn dialog_loop(
     cli: &Cli,
     store: &Arc<dyn credentials::Store>,
 ) -> Result<()> {
+    let state_file = remember::path();
+    let remembered = state_file.as_deref().and_then(remember::load);
+    let (host, user) = remember::prefill(cli.host.as_deref(), cli.user.as_deref(), remembered.as_ref());
     let mut fields = ui::dialog::Fields {
-        host: cli.host.clone().unwrap_or_default(),
-        user: cli.user.clone().unwrap_or_default(),
+        host,
+        user,
         password: cli.password.clone().unwrap_or_default(),
-        save: cli.save_password,
+        remember_target: remembered.is_some(),
+        remember_password: false,
+        // --save-password is as good as a tick by hand.
+        password_choice_made: cli.save_password,
     };
     let mut error = None;
     let port = cli.port;
     // Probed once: the keyring doesn't come and go while the dialog is open.
     let keyring = credentials::available(store.as_ref(), &credentials::account(&fields.user, &fields.host, port));
-    if !keyring {
-        fields.save = false;
-    }
     let stored = |host: &str, user: &str| match store.get(&credentials::account(user, host, port)) {
         Ok(p) => p,
         Err(e) => {
@@ -275,12 +279,13 @@ fn dialog_loop(
             None
         }
     };
+    let has_saved = {
+        let store = store.clone();
+        move |host: &str, user: &str| matches!(store.get(&credentials::account(user, host, port)), Ok(Some(_)))
+    };
+    fields.remember_password = keyring && (cli.save_password || has_saved(&fields.host, &fields.user));
     loop {
-        let has_saved = {
-            let store = store.clone();
-            move |host: &str, user: &str| matches!(store.get(&credentials::account(user, host, port)), Ok(Some(_)))
-        };
-        let Some(f) = ui::dialog::run(event_loop, fields.clone(), error.take(), keyring, has_saved)? else {
+        let Some(f) = ui::dialog::run(event_loop, fields.clone(), error.take(), keyring, has_saved.clone())? else {
             return Ok(());
         };
         let Some((password, source)) = credentials::dialog_password(f.password.clone(), || stored(&f.host, &f.user))
@@ -289,7 +294,12 @@ fn dialog_loop(
             fields = f;
             continue;
         };
-        match connect(event_loop, cli, store, &f.host, &f.user, password, source, f.save, true)? {
+        let choices = DialogChoices {
+            state_file: state_file.clone(),
+            remember_target: f.remember_target,
+            remember_password: keyring.then_some(f.remember_password),
+        };
+        match connect(event_loop, cli, store, &f.host, &f.user, password, source, false, Some(choices))? {
             Outcome::Done => return Ok(()),
             Outcome::Retry { msg, wrong_password } => {
                 error = Some(msg);
@@ -307,8 +317,18 @@ enum Outcome {
     Retry { msg: String, wrong_password: bool },
 }
 
-/// Runs one session. For a dialog password every failure comes back as
-/// `Retry` so the dialog can show it and ask again.
+/// What the connect dialog's checkboxes ask for once the Mac accepts the
+/// login.
+struct DialogChoices {
+    state_file: Option<PathBuf>,
+    remember_target: bool,
+    /// `None` without a usable keyring.
+    remember_password: Option<bool>,
+}
+
+/// Runs one session. With `dialog` its checkboxes decide what to remember
+/// instead of `save`, and every failure comes back as `Retry` so the dialog
+/// can show it and ask again.
 #[allow(clippy::too_many_arguments)]
 fn connect(
     event_loop: &mut winit::event_loop::EventLoop<ui::Tagged>,
@@ -319,8 +339,9 @@ fn connect(
     password: String,
     source: credentials::Source,
     save: bool,
-    from_dialog: bool,
+    dialog: Option<DialogChoices>,
 ) -> Result<Outcome> {
+    let from_dialog = dialog.is_some();
     let host = match resolve_ipv4(host_name, cli.port) {
         Ok(h) => h,
         Err(e) if from_dialog => return Ok(Outcome::Retry { msg: format!("{e:#}"), wrong_password: false }),
@@ -336,13 +357,21 @@ fn connect(
     let on_auth: session::AuthHook = {
         let (store, account, password) = (store.clone(), account.clone(), password.clone());
         let (rejected, authed) = (rejected.clone(), authed.clone());
+        let target = remember::Target { host: host_name.to_owned(), user: user.to_owned() };
         Arc::new(move |ok| {
             rejected.store(!ok, Ordering::SeqCst);
             if ok && authed.swap(true, Ordering::SeqCst) {
                 return;
             }
             // Runs on the control thread; never asks here.
-            credentials::after_auth(store.as_ref(), &account, &password, source, ok, save, || false);
+            let store = store.as_ref();
+            let Some(d) = &dialog else {
+                return credentials::after_auth(store, &account, &password, source, ok, save, || false);
+            };
+            if let Some(file) = &d.state_file {
+                remember::after_auth(file, &target, ok, d.remember_target);
+            }
+            credentials::after_dialog_auth(store, &account, &password, source, ok, d.remember_password);
         })
     };
     let audio = if cli.no_audio {

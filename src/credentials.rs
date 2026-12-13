@@ -205,6 +205,27 @@ pub fn after_auth(
     }
 }
 
+/// `after_auth` for the connect dialog, whose checkbox also forgets: ticked
+/// saves, unticked drops whatever is stored for the account. `remember` is
+/// `None` without a usable keyring, when there was no checkbox to tick.
+pub fn after_dialog_auth(
+    store: &dyn Store,
+    account: &str,
+    password: &str,
+    source: Source,
+    ok: bool,
+    remember: Option<bool>,
+) {
+    if !ok || remember != Some(false) {
+        return after_auth(store, account, password, source, ok, remember == Some(true), || false);
+    }
+    match store.delete(account) {
+        Ok(true) => tracing::info!("removed password for {account} from keyring"),
+        Ok(false) => {}
+        Err(e) => tracing::warn!("keyring unavailable: {e:#}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -361,6 +382,36 @@ mod tests {
         assert!(m.get(ACC).unwrap().is_none());
         after_auth(&m, ACC, "ticked", Source::Dialog, true, true, no_confirm);
         assert_eq!(m.get(ACC).unwrap().as_deref(), Some("ticked"));
+    }
+
+    #[test]
+    fn dialog_saves_or_forgets_once_accepted() {
+        let after = |m: &Mem, p: &str, src, ok, remember| {
+            after_dialog_auth(m, ACC, p, src, ok, remember);
+            m.get(ACC).unwrap()
+        };
+        let kept = Some("old".to_owned());
+        // Rejected: nothing changes, whatever the checkbox says.
+        for remember in [None, Some(false), Some(true)] {
+            assert_eq!(after(&stored("old"), "new", Source::Dialog, false, remember), kept);
+        }
+        // Except that a stored password the Mac rejected is dropped.
+        assert_eq!(after(&stored("old"), "old", Source::Keyring, false, Some(true)), None);
+        // Accepted and ticked: saved, or left alone if it came from there.
+        assert_eq!(after(&stored("old"), "new", Source::Dialog, true, Some(true)), Some("new".into()));
+        assert_eq!(after(&stored("old"), "old", Source::Keyring, true, Some(true)), kept);
+        // Accepted and unticked: forgotten, typed or not, for this account only.
+        for source in [Source::Dialog, Source::Keyring] {
+            let m = stored("old");
+            m.set("bob@mac:5900", "bobs").unwrap();
+            assert_eq!(after(&m, "old", source, true, Some(false)), None);
+            assert_eq!(m.get("bob@mac:5900").unwrap().as_deref(), Some("bobs"));
+        }
+        // No checkbox, no decision.
+        assert_eq!(after(&stored("old"), "new", Source::Dialog, true, None), kept);
+        // A keyring that went away is only a warning.
+        let broken = Mem { broken: true, ..Default::default() };
+        after_dialog_auth(&broken, ACC, "pw", Source::Dialog, true, Some(false));
     }
 
     #[test]
