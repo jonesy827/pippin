@@ -39,7 +39,7 @@ The viewer opens its window before it connects, so the UI can be exercised again
 
 ## Rules the Code Keeps
 
-* **The keyboard belongs to the Mac:** Every key, including Esc, goes to the host. The only local shortcuts are in `shortcut()` in `src/ui/controls.rs`, and they use the physical Ctrl and Alt keys even with `--swap-ctrl-cmd`. egui never receives key or IME events.
+* **The keyboard belongs to the Mac:** Every key, including Esc, goes to the host. The only local shortcuts are in `shortcut()` in `src/ui/controls.rs`, and they use the physical Ctrl and Alt keys even with `--swap-ctrl-cmd` or `--map`. egui never receives key or IME events.
 * **The pointer is local only over the toolbar:** The toolbar takes the pointer only while it is over the toolbar or dragging it. A button press that starts on the Mac stays with the Mac until it is released.
 * **No idle redraws:** Don't pass `RedrawRequested` to egui; it answers every redraw with another. Pointer movement away from the toolbar must not redraw the window.
 * **Session events are generation-tagged:** Each session gets a new generation, and events from an older one are dropped (`user_event` in `src/ui/mod.rs`). Keep this when adding events.

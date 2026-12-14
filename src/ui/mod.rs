@@ -3,7 +3,7 @@
 
 mod controls;
 pub mod dialog;
-mod keymap;
+pub mod keymap;
 mod reconnect;
 mod render;
 
@@ -46,7 +46,7 @@ pub struct Options {
     /// Backing scale to request; `None` follows the window's scale factor.
     pub scale: Option<f64>,
     pub auto_resize: bool,
-    pub swap_ctrl_cmd: bool,
+    pub modifiers: keymap::ModifierMap,
     /// Start a new session when an established one drops.
     pub reconnect: bool,
 }
@@ -228,19 +228,20 @@ impl App {
         let PhysicalKey::Code(code) = ev.physical_key else { return };
         let down = ev.state == ElementState::Pressed;
         if !down {
-            if let Some(ks) = self.pressed.remove(&code) {
-                s.key(false, ks);
-            }
+            if let Some(ks) = self.pressed.remove(&code)
+                && !held(&self.pressed, ks) {
+                    s.key(false, ks);
+                }
             return;
         }
         let m = self.modifiers;
         let shortcut = m.control_key() || m.alt_key() || m.super_key();
         let logical = if shortcut { ev.key_without_modifiers() } else { ev.logical_key.clone() };
-        let Some(ks) = keymap::keysym(ev.physical_key, &logical, self.opts.swap_ctrl_cmd) else {
+        let Some(ks) = keymap::keysym(ev.physical_key, &logical, &self.opts.modifiers) else {
             return;
         };
         if let Some(prev) = self.pressed.insert(code, ks)
-            && prev != ks {
+            && prev != ks && !held(&self.pressed, prev) {
                 s.key(false, prev);
             }
         s.key(true, ks);
@@ -355,6 +356,12 @@ impl App {
         self.error = Some(msg);
         el.exit();
     }
+}
+
+/// Another key still holds `keysym` down on the host: `--map` can give two
+/// local keys the same one.
+fn held(pressed: &HashMap<KeyCode, u32>, keysym: u32) -> bool {
+    pressed.values().any(|ks| *ks == keysym)
 }
 
 /// Window attributes carrying the app id (Wayland) and WM_CLASS (X11), so
@@ -644,5 +651,19 @@ pub fn run(event_loop: &mut EventLoop<Tagged>, cfg: Config, opts: Options) -> Re
     match app.error {
         Some(e) => anyhow::bail!(e),
         None => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_shared_keysym_stays_down_until_its_last_key_is_released() {
+        let mut pressed = HashMap::from([(KeyCode::SuperLeft, keymap::XK_SUPER_L), (KeyCode::AltLeft, keymap::XK_SUPER_L)]);
+        pressed.remove(&KeyCode::AltLeft);
+        assert!(held(&pressed, keymap::XK_SUPER_L));
+        pressed.remove(&KeyCode::SuperLeft);
+        assert!(!held(&pressed, keymap::XK_SUPER_L));
     }
 }

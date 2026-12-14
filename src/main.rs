@@ -115,6 +115,11 @@ struct Cli {
     /// Send Ctrl as Command and Super as Control.
     #[arg(long)]
     swap_ctrl_cmd: bool,
+    /// Choose what Ctrl, Super and Alt do on the Mac (ctrl, cmd, option or
+    /// none), e.g. ctrl=cmd,right-alt=none. Takes precedence over
+    /// --swap-ctrl-cmd.
+    #[arg(long, value_name = "KEY=MODIFIER", value_delimiter = ',')]
+    map: Vec<ui::keymap::Remap>,
     /// Video decoder. auto tries CUDA, then VAAPI, then software, and falls
     /// back further if a hardware decoder can't handle the stream.
     #[arg(long, value_enum, default_value_t = DecoderKind::Auto)]
@@ -409,7 +414,7 @@ fn connect(
         size: cli.size,
         scale: cli.scale,
         auto_resize: !cli.no_auto_resize,
-        swap_ctrl_cmd: cli.swap_ctrl_cmd,
+        modifiers: ui::keymap::ModifierMap::new(cli.swap_ctrl_cmd, &cli.map),
         reconnect: !cli.no_reconnect,
     };
     let result = ui::run(event_loop, cfg, opts);
