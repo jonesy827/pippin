@@ -12,6 +12,7 @@ Normally reserved for Mac-to-Mac connections, Apple's high-performance mode deli
 * **Zero-Lag Cursor:** Renders the cursor locally so mouse movement always feels instant.
 * **GPU-Accelerated:** Uses hardware decoding via CUDA or VAAPI whenever supported.
 * **Two-Way Clipboard:** Copy and paste text and images seamlessly between Linux and macOS.
+* **Your Shortcuts, Your Way:** Sends desktop shortcuts to the Mac when you want them there, and remaps the modifier keys to suit you.
 
 ## Requirements
 
