@@ -10,15 +10,22 @@ use std::f32::consts::{FRAC_PI_2, TAU};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::session::ConnectionStep;
 use egui::{Align2, Color32, Id, Painter, Pos2, Rect, Response, Sense, Stroke, Ui, pos2, vec2};
 use winit::event::WindowEvent;
 use winit::keyboard::{KeyCode, ModifiersState};
 use winit::window::Window;
 
+use super::capture::Captured;
+
 /// How long the toolbar stays expanded on connect, so it can be noticed.
 const INTRO: Duration = Duration::from_secs(4);
 /// How long it stays expanded after the pointer leaves.
 const LINGER: Duration = Duration::from_millis(700);
+/// How long a message stays up.
+const TOAST: Duration = Duration::from_secs(3);
+/// Marks captured input.
+const CAPTURED: Color32 = Color32::from_rgb(0x5a, 0xb4, 0xff);
 /// Gap from the window edge for the default position.
 const EDGE: f32 = 8.0;
 const BUTTON: f32 = 28.0;
@@ -32,11 +39,14 @@ const NEAR: f32 = 24.0;
 pub(super) struct Actions {
     pub fullscreen: bool,
     pub restart: bool,
+    /// Capture or release input.
+    pub capture: bool,
     pub render_scale: Option<f64>,
 }
 
 /// What the toolbar shows; owned by the app.
 pub(super) struct View<'a> {
+    pub progress: Option<ConnectionStep>,
     pub status: &'a str,
     pub connected: bool,
     pub decoder: &'a str,
@@ -45,6 +55,7 @@ pub(super) struct View<'a> {
     /// layout; at 1× the Mac's desktop gets larger instead.
     pub retina: bool,
     pub fullscreen: bool,
+    pub captured: Option<Captured>,
 }
 
 pub(super) struct Controls {
@@ -65,6 +76,8 @@ pub(super) struct Controls {
     dragging: bool,
     /// The info card was pinned open by clicking ⓘ.
     info_open: bool,
+    /// A message over the Mac's screen, and when it goes away.
+    toast: Option<(String, Instant)>,
     /// A remote button is held: the pointer stays with the Mac until it is
     /// released, even when it crosses the toolbar.
     remote_busy: bool,
@@ -98,15 +111,21 @@ impl Controls {
             repaint_at: None,
             anchor: pos2(0.5, 0.0),
             rect: Rect::NOTHING,
-            bar_size: vec2(150.0, BUTTON + 8.0),
+            bar_size: vec2(180.0, BUTTON + 8.0),
             expanded_until: Instant::now() + INTRO,
             dragging: false,
             info_open: false,
+            toast: None,
             remote_busy: false,
             pointer: None,
             #[cfg(test)]
             buttons: Default::default(),
         }
+    }
+
+    /// Shows a message over the Mac's screen, even with the toolbar hidden.
+    pub fn toast(&mut self, msg: &str) {
+        self.toast = Some((msg.into(), Instant::now() + TOAST));
     }
 
     /// The pointer currently drives the toolbar rather than the Mac.
@@ -183,7 +202,14 @@ impl Controls {
         let raw = self.state.take_egui_input(window);
         let ctx = self.ctx.clone();
         let now = Instant::now();
+        self.toast.take_if(|(_, until)| *until <= now);
         let mut out = ctx.run_ui(raw, |_ui| {
+            if let Some((msg, _)) = &self.toast {
+                toast(&ctx, msg);
+            }
+            if let Some(step) = view.progress {
+                connection_progress(&ctx, step);
+            }
             if !self.visible {
                 self.rect = Rect::NOTHING;
                 self.dragging = false;
@@ -213,7 +239,7 @@ impl Controls {
                     if expanded {
                         self.bar(ui, &view, &mut actions);
                     } else {
-                        handle(ui);
+                        handle(ui, view.captured.is_some());
                     }
                 });
             let drag = area.response.on_hover_cursor(egui::CursorIcon::Grab);
@@ -238,20 +264,23 @@ impl Controls {
             }
         });
         // Away from the toolbar egui's repaints are only for pointer motion
-        // it can't react to; the collapse timer covers any fade-out.
+        // it can't react to; the collapse timer covers any fade-out. A new
+        // message needs a second frame: egui only measures it in the first.
         let near = self.visible && (self.dragging || self.info_open || self.near(self.pointer));
         let delay = out
             .viewport_output
             .get(&egui::ViewportId::ROOT)
             .map(|v| v.repaint_delay)
-            .filter(|_| near);
+            .filter(|_| near || self.toast.is_some());
         // Collapse on time, and keep the status tooltip fresh while expanded.
         let collapse = self
             .expanded_until
             .checked_duration_since(now)
             .filter(|_| self.visible)
             .map(|d| d.min(Duration::from_millis(250)));
-        self.repaint_at = [delay, collapse]
+        let toast = self.toast.as_ref().map(|(_, until)| until.saturating_duration_since(now));
+        let spinner = view.progress.map(|_| Duration::from_millis(80));
+        self.repaint_at = [delay, collapse, toast, spinner]
             .into_iter()
             .flatten()
             .min()
@@ -308,6 +337,19 @@ impl Controls {
                         actions.fullscreen = true;
                     }
 
+                    let on = view.captured.is_some();
+                    let tip = if on {
+                        "Release input  (Ctrl+Alt+G)"
+                    } else if view.connected {
+                        "Capture input  (Ctrl+Alt+G)\nSends desktop shortcuts to the Mac and keeps the mouse in this window."
+                    } else {
+                        "Capture input\nAvailable once connected."
+                    };
+                    let icon = |p: &Painter, r, c| lock(p, r, if on { CAPTURED } else { c }, on);
+                    if self.button(ui, "capture", on, tip, icon).clicked() {
+                        actions.capture = true;
+                    }
+
                     if self.button(ui, "restart", false, "Restart session", restart).clicked() {
                         actions.restart = true;
                     }
@@ -356,11 +398,39 @@ impl Controls {
 }
 
 /// The resting toolbar: a short bar that expands when the pointer reaches it.
-fn handle(ui: &mut Ui) {
+fn handle(ui: &mut Ui, captured: bool) {
     let (rect, _) = ui.allocate_exact_size(HANDLE, Sense::hover());
     let bar = Rect::from_center_size(pos2(rect.center().x, rect.top() + 5.0), vec2(40.0, 5.0));
     ui.painter().rect_filled(bar.expand(1.0), 4.0, Color32::from_black_alpha(90));
-    ui.painter().rect_filled(bar, 3.0, Color32::from_white_alpha(150));
+    let color = if captured { CAPTURED } else { Color32::from_white_alpha(150) };
+    ui.painter().rect_filled(bar, 3.0, color);
+}
+
+/// Paint directly on the canvas so the indicator has no input hit area.
+fn connection_progress(ctx: &egui::Context, step: ConnectionStep) {
+    let (number, label) = match step {
+        ConnectionStep::Connecting => (1, "Connecting to Mac"),
+        ConnectionStep::SigningIn => (2, "Signing in"),
+        ConnectionStep::SettingUpDisplay => (3, "Setting up display"),
+        ConnectionStep::WaitingForVideo => (4, "Waiting for desktop"),
+    };
+    let painter = ctx.layer_painter(egui::LayerId::background());
+    let center = ctx.content_rect().center();
+    let card = Rect::from_center_size(center, vec2(224.0, 64.0));
+    painter.rect_filled(card, 12.0, Color32::from_rgba_premultiplied(28, 31, 36, 245));
+    let spinner = pos2(card.left() + 32.0, center.y);
+    let tick = ctx.input(|i| (i.time * 12.0) as i32);
+    for i in 0..12 {
+        let angle = (i + tick).rem_euclid(12) as f32 * TAU / 12.0;
+        let dir = egui::Vec2::angled(angle);
+        let color = Color32::from_gray(68 + i as u8 * 16);
+        painter.line_segment([spinner + dir * 8.0, spinner + dir * 13.0], Stroke::new(2.3, color));
+    }
+    let left = card.left() + 60.0;
+    painter.text(pos2(left, center.y - 10.0), Align2::LEFT_CENTER, format!("Step {number} of 4"),
+        egui::FontId::proportional(12.0), Color32::LIGHT_GRAY);
+    painter.text(pos2(left, center.y + 9.0), Align2::LEFT_CENTER, label,
+        egui::FontId::proportional(17.0), Color32::WHITE);
 }
 
 fn info_tip(ui: &mut Ui, view: &View) {
@@ -371,10 +441,22 @@ fn info_tip(ui: &mut Ui, view: &View) {
         ui.colored_label(Color32::from_rgb(0xe0, 0xa0, 0x30), view.status);
     }
     ui.weak(format!("Decoder: {}", view.decoder));
+    if let Some(c) = view.captured {
+        ui.colored_label(CAPTURED, "Input captured");
+        if !c.keyboard {
+            ui.weak("Your desktop is keeping its keyboard shortcuts.");
+        }
+        if !c.mouse {
+            ui.weak("Your desktop won't keep the mouse in the window.");
+        }
+    }
     ui.separator();
     egui::Grid::new("shortcuts").num_columns(2).spacing([12.0, 2.0]).show(ui, |ui| {
         ui.strong("Ctrl+Alt+Enter");
         ui.label("Fullscreen");
+        ui.end_row();
+        ui.strong("Ctrl+Alt+G");
+        ui.label(if view.captured.is_some() { "Release input" } else { "Capture input" });
         ui.end_row();
         ui.strong("Ctrl+Alt+M");
         ui.label("Hide or show this toolbar");
@@ -383,6 +465,21 @@ fn info_tip(ui: &mut Ui, view: &View) {
         ui.label("Move this toolbar");
         ui.end_row();
     });
+}
+
+/// A message near the top of the window, clear of the toolbar's usual place.
+fn toast(ctx: &egui::Context, msg: &str) {
+    egui::Area::new(Id::new("toast"))
+        .order(egui::Order::Foreground)
+        .fade_in(false)
+        .anchor(Align2::CENTER_TOP, vec2(0.0, 64.0))
+        .interactable(false)
+        .show(ctx, |ui| {
+            egui::Frame::popup(ui.style()).inner_margin(12.0).corner_radius(10.0).show(ui, |ui| {
+                let text = egui::RichText::new(msg).size(16.0).strong();
+                ui.add(egui::Label::new(text).wrap_mode(egui::TextWrapMode::Extend));
+            });
+        });
 }
 
 fn grip(p: &Painter, r: Rect, c: Color32) {
@@ -412,6 +509,20 @@ fn fullscreen(p: &Painter, r: Rect, c: Color32, leave: bool) {
             p.line_segment([corner, corner + vec2(0.0, dir.y * len)], stroke);
         }
     }
+}
+
+/// A padlock, its shackle lifted while open.
+fn lock(p: &Painter, r: Rect, c: Color32, closed: bool) {
+    let center = r.center();
+    p.rect_filled(Rect::from_min_max(center + vec2(-5.5, 0.0), center + vec2(5.5, 7.0)), 1.5, c);
+    let lift = if closed { 0.0 } else { -2.5 };
+    let mut points = vec![center + vec2(-3.5, 0.0)];
+    let arc = (0..=12).map(|i| TAU / 2.0 + TAU / 2.0 * i as f32 / 12.0);
+    points.extend(arc.map(|a| center + vec2(3.5 * a.cos(), -3.0 + lift + 3.5 * a.sin())));
+    if closed {
+        points.push(center + vec2(3.5, 0.0));
+    }
+    p.add(egui::Shape::line(points, Stroke::new(1.6, c)));
 }
 
 /// A clockwise arrow around a circle.
@@ -445,6 +556,7 @@ fn info(p: &Painter, r: Rect, c: Color32) {
 pub(super) enum Shortcut {
     Fullscreen,
     Toolbar,
+    Capture,
 }
 
 pub(super) fn shortcut(code: KeyCode, modifiers: ModifiersState) -> Option<Shortcut> {
@@ -454,6 +566,7 @@ pub(super) fn shortcut(code: KeyCode, modifiers: ModifiersState) -> Option<Short
     match code {
         KeyCode::Enter => Some(Shortcut::Fullscreen),
         KeyCode::KeyM => Some(Shortcut::Toolbar),
+        KeyCode::KeyG => Some(Shortcut::Capture),
         _ => None,
     }
 }
@@ -472,6 +585,7 @@ mod tests {
         let mods = ModifiersState::CONTROL | ModifiersState::ALT;
         assert_eq!(shortcut(KeyCode::Enter, mods), Some(Shortcut::Fullscreen));
         assert_eq!(shortcut(KeyCode::KeyM, mods), Some(Shortcut::Toolbar));
+        assert_eq!(shortcut(KeyCode::KeyG, mods), Some(Shortcut::Capture));
         for mods in [
             ModifiersState::empty(),
             ModifiersState::CONTROL,
@@ -480,6 +594,7 @@ mod tests {
         ] {
             assert_eq!(shortcut(KeyCode::Enter, mods), None);
             assert_eq!(shortcut(KeyCode::KeyM, mods), None);
+            assert_eq!(shortcut(KeyCode::KeyG, mods), None);
         }
     }
 }
@@ -497,18 +612,21 @@ mod display_tests {
     fn view(retina: bool) -> View<'static> {
         View {
             status: "Connected",
+            progress: None,
             connected: true,
             decoder: "software",
             half: false,
             retina,
             fullscreen: false,
+            captured: None,
         }
     }
 
     /// Exercises the actual wgpu composition and egui input handling without
     /// a Mac. Run in an isolated X server: xvfb-run cargo test viewer_controls
     /// -- --ignored --nocapture (requires an X11/Vulkan or GL renderer).
-    /// PIPPIN_SMOKE_HOVER=1 leaves the toolbar expanded for a screenshot.
+    /// PIPPIN_SMOKE_HOVER=1 leaves the toolbar expanded for a screenshot;
+    /// PIPPIN_SMOKE_CAPTURED=1 shows it with input captured.
     #[test]
     #[ignore = "requires an X11 display and GPU or software graphics driver"]
     fn viewer_controls_render_and_capture_input() {
@@ -536,6 +654,7 @@ mod display_tests {
                 ]);
                 let a = r.render(w, view(true));
                 actions.restart |= a.restart;
+                actions.capture |= a.capture;
                 actions.fullscreen |= a.fullscreen;
                 actions.render_scale = actions.render_scale.or(a.render_scale);
             }
@@ -581,6 +700,8 @@ mod display_tests {
                 assert!(!r.controls.event(w, &press, true));
                 let a = click(&mut r, w, restart);
                 assert!(a.restart, "clicking restart should restart");
+                let capture = r.controls.buttons["capture"].center();
+                assert!(click(&mut r, w, capture).capture, "clicking capture should toggle it");
                 let half = r.controls.buttons["half"].center();
                 let a = click(&mut r, w, half);
                 assert_eq!(a.render_scale, Some(0.5));
@@ -592,9 +713,37 @@ mod display_tests {
                 assert!(!r.controls.info_open, "a click elsewhere should close the card");
                 // Hidden with Ctrl+Alt+M: nothing is local.
                 r.controls.visible = false;
+                // A message still shows, and takes itself down.
+                r.controls.toast("Input captured. Press Ctrl+Alt+G to release.");
                 r.render(w, view(true));
+                let soon = Instant::now() + Duration::from_millis(100);
+                assert!(r.controls.repaint_at.is_some_and(|t| t < soon), "egui hides a new message until its second frame");
+                for _ in 0..3 {
+                    r.render(w, view(true));
+                }
+                let settled = r.controls.repaint_at.expect("a message should schedule its own removal");
+                assert!(settled > Instant::now() + Duration::from_secs(1), "a shown message shouldn't keep redrawing");
+                r.controls.toast.as_mut().unwrap().1 = Instant::now();
+                r.render(w, view(true));
+                assert!(r.controls.toast.is_none());
+                assert!(r.controls.repaint_at.is_none(), "nothing left to redraw for");
+                // Connection progress remains visible with the toolbar hidden.
+                // It never claims the pointer and stops scheduling animation
+                // frames as soon as the connection finishes.
+                for step in [ConnectionStep::Connecting, ConnectionStep::SigningIn,
+                    ConnectionStep::SettingUpDisplay, ConnectionStep::WaitingForVideo] {
+                    r.render(w, View { progress: Some(step), ..view(true) });
+                    assert!(r.controls.repaint_at.is_some());
+                    assert!(!r.controls.event(w, &moved(450.0, 300.0), false));
+                }
+                r.render(w, view(true));
+                assert!(r.controls.repaint_at.is_none());
                 assert!(!r.controls.event(w, &moved(restart.x as f64, restart.y as f64), false));
                 r.controls.visible = true;
+                if std::env::var_os("PIPPIN_SMOKE_CAPTURED").is_some() {
+                    r.controls.toast("Input captured. Press Ctrl+Alt+G to release.");
+                    r.controls.toast.as_mut().unwrap().1 += Duration::from_secs(10);
+                }
                 if std::env::var_os("PIPPIN_SMOKE_HOVER").is_none() {
                     r.controls.expanded_until = Instant::now();
                 }
@@ -608,7 +757,11 @@ mod display_tests {
                     if std::env::var_os("PIPPIN_SMOKE_HOVER").is_some() {
                         renderer.controls.expanded_until = Instant::now() + Duration::from_secs(1);
                     }
-                    renderer.render(window, view(true));
+                    let mut v = view(true);
+                    if std::env::var_os("PIPPIN_SMOKE_CAPTURED").is_some() {
+                        v.captured = Some(Captured { keyboard: false, mouse: true });
+                    }
+                    renderer.render(window, v);
                 }
             }
             fn about_to_wait(&mut self, el: &ActiveEventLoop) {
