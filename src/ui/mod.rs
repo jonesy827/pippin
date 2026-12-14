@@ -4,7 +4,7 @@
 mod capture;
 mod controls;
 pub mod dialog;
-mod keymap;
+pub mod keymap;
 mod reconnect;
 mod render;
 
@@ -23,7 +23,7 @@ use winit::platform::run_on_demand::EventLoopExtRunOnDemand;
 use winit::window::{Fullscreen, CursorIcon, CustomCursor, Window, WindowAttributes, WindowId};
 
 use crate::proto::messages::{BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, BTN_SCROLL_DOWN, BTN_SCROLL_UP, DisplayRequest};
-use crate::session::{Config, CursorShape, Event, EventSink, Session};
+use crate::session::{Config, ConnectionStep, CursorShape, Event, EventSink, Session};
 use capture::{Capture, Captured};
 use reconnect::{OnEnd, Reconnector};
 use render::Renderer;
@@ -48,14 +48,12 @@ pub struct Options {
     /// Backing scale to request; `None` follows the window's scale factor.
     pub scale: Option<f64>,
     pub auto_resize: bool,
-    pub swap_ctrl_cmd: bool,
+    pub modifiers: keymap::ModifierMap,
     /// Clicking into the Mac captures input.
     pub capture_on_click: bool,
     /// Start a new session when an established one drops.
     pub reconnect: bool,
 }
-
-static NEXT_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 /// A session event tagged with the session it came from, so stragglers from
 /// a replaced session are ignored.
@@ -108,6 +106,7 @@ struct App {
     remote_cursor: Option<CursorShape>,
     local_cursor: bool,
     status: String,
+    progress: Option<ConnectionStep>,
     ui_due: Option<Instant>,
     capture: Capture,
 }
@@ -285,19 +284,20 @@ impl App {
         let PhysicalKey::Code(code) = ev.physical_key else { return };
         let down = ev.state == ElementState::Pressed;
         if !down {
-            if let Some(ks) = self.pressed.remove(&code) {
-                s.key(false, ks);
-            }
+            if let Some(ks) = self.pressed.remove(&code)
+                && !held(&self.pressed, ks) {
+                    s.key(false, ks);
+                }
             return;
         }
         let m = self.modifiers;
         let shortcut = m.control_key() || m.alt_key() || m.super_key();
         let logical = if shortcut { ev.key_without_modifiers() } else { ev.logical_key.clone() };
-        let Some(ks) = keymap::keysym(ev.physical_key, &logical, self.opts.swap_ctrl_cmd) else {
+        let Some(ks) = keymap::keysym(ev.physical_key, &logical, &self.opts.modifiers) else {
             return;
         };
         if let Some(prev) = self.pressed.insert(code, ks)
-            && prev != ks {
+            && prev != ks && !held(&self.pressed, prev) {
                 s.key(false, prev);
             }
         s.key(true, ks);
@@ -356,7 +356,15 @@ impl App {
         self.resize_pending = false;
         // Process-wide, so events left queued by a previous viewer run on
         // the shared event loop can't match a new session.
-        self.generation = NEXT_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if self.generation != 0 {
+            self.cfg.startup = crate::Startup::begin();
+        }
+        self.progress = Some(ConnectionStep::Connecting);
+        w.request_redraw();
+        self.generation = self.cfg.startup.generation;
+        if let Some(r) = &mut self.renderer {
+            r.begin_startup(self.cfg.startup);
+        }
         let sink = ProxySink { proxy: self.proxy.clone(), generation: self.generation };
         let cfg = Config { resumed: self.reconnector.reconnecting(), ..self.cfg.clone() };
         self.session = Some(Session::start(cfg, req, Arc::new(sink)));
@@ -373,6 +381,7 @@ impl App {
             }
             OnEnd::Retry(d) => d,
         };
+        self.progress = None;
         self.status = format!("Reconnecting: {reason}");
         tracing::warn!("{reason}; reconnecting in {} s", delay.as_secs());
         // Joins the old threads so their sockets and UDP ports are released
@@ -406,6 +415,12 @@ impl App {
     }
 }
 
+/// Another key still holds `keysym` down on the host: `--map` can give two
+/// local keys the same one.
+fn held(pressed: &HashMap<KeyCode, u32>, keysym: u32) -> bool {
+    pressed.values().any(|ks| *ks == keysym)
+}
+
 /// Window attributes carrying the app id (Wayland) and WM_CLASS (X11), so
 /// desktops match windows to `pippin.desktop`.
 pub(crate) fn app_window_attributes() -> WindowAttributes {
@@ -427,12 +442,16 @@ impl ApplicationHandler<Tagged> for App {
             Ok(w) => Arc::new(w),
             Err(e) => return self.fail(el, format!("creating window: {e}")),
         };
-        match Renderer::new(&self.instance, window.clone()) {
-            Ok(r) => self.renderer = Some(r),
-            Err(e) => return self.fail(el, format!("{e:#}")),
-        }
-        self.window = Some(window);
+        self.window = Some(window.clone());
         self.start_session();
+        match Renderer::new(&self.instance, window) {
+            Ok(mut r) => {
+                self.cfg.startup.mark("renderer_ready");
+                r.begin_startup(self.cfg.startup);
+                self.renderer = Some(r);
+            }
+            Err(e) => self.fail(el, format!("{e:#}")),
+        }
     }
 
     fn user_event(&mut self, el: &ActiveEventLoop, Tagged { generation, event }: Tagged) {
@@ -440,7 +459,15 @@ impl ApplicationHandler<Tagged> for App {
             return;
         }
         match event {
+            Event::Progress(step) => {
+                self.progress = Some(step);
+                if let Some(w) = &self.window { w.request_redraw(); }
+            }
             Event::Connected => {
+                if self.progress.is_some() {
+                    self.progress = Some(ConnectionStep::WaitingForVideo);
+                }
+                if let Some(w) = &self.window { w.request_redraw(); }
                 if self.reconnector.reconnecting() {
                     tracing::info!("reconnected");
                 }
@@ -560,6 +587,7 @@ impl ApplicationHandler<Tagged> for App {
                     let view = controls::View {
                         status: &self.status,
                         connected,
+                        progress: self.progress,
                         decoder: if decoder.is_empty() { "waiting for video" } else { decoder },
                         half: self.cfg.op.lock().render_scale < 1.0,
                         retina,
@@ -567,6 +595,9 @@ impl ApplicationHandler<Tagged> for App {
                         captured,
                     };
                     let actions = r.render(w, view);
+                    if self.progress.is_some() && !r.waiting_for_desktop() {
+                        self.progress = None;
+                    }
                     self.apply_controls(actions);
                     self.sync_cursor(el);
                     self.ui_due = self.renderer.as_ref().and_then(|r| r.controls.repaint_at);
@@ -691,6 +722,7 @@ pub fn run(event_loop: &mut EventLoop<Tagged>, cfg: Config, opts: Options) -> Re
         remote_cursor: None,
         local_cursor: false,
         status: "Connecting…".into(),
+        progress: None,
         ui_due: None,
         capture,
     };
@@ -701,5 +733,19 @@ pub fn run(event_loop: &mut EventLoop<Tagged>, cfg: Config, opts: Options) -> Re
     match app.error {
         Some(e) => anyhow::bail!(e),
         None => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_shared_keysym_stays_down_until_its_last_key_is_released() {
+        let mut pressed = HashMap::from([(KeyCode::SuperLeft, keymap::XK_SUPER_L), (KeyCode::AltLeft, keymap::XK_SUPER_L)]);
+        pressed.remove(&KeyCode::AltLeft);
+        assert!(held(&pressed, keymap::XK_SUPER_L));
+        pressed.remove(&KeyCode::SuperLeft);
+        assert!(!held(&pressed, keymap::XK_SUPER_L));
     }
 }

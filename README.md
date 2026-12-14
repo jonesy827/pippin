@@ -106,6 +106,7 @@ When prompted interactively, `pippin` offers to save your password to the deskto
 | `--after-loss idr\|conceal` | On packet loss, freeze until the next keyframe (`idr`, default) or continue with visual artifacts (`conceal`). |
 | `--no-audio` | Mute audio and instruct the Mac not to stream sound. |
 | `--swap-ctrl-cmd` | Map `Ctrl` to `⌘`. By default, `Super` is `⌘` and `Alt` is `⌥`. |
+| `--map KEY=MODIFIER` | Choose what `ctrl`, `super` and `alt` do on the Mac: `ctrl`, `cmd`, `option` or `none`. Separate entries with commas, and prefix a key with `left-` or `right-` for one side, e.g. `--map ctrl=cmd,super=ctrl,right-alt=none`. |
 | `--capture-on-click` | Capture input when you click into the Mac (see [Session Toolbar](#session-toolbar)). |
 | `-v`, `-vv` | Enable debug or trace logging (passwords and clipboard contents are never logged). |
 
@@ -119,7 +120,7 @@ A small handle rests at the top of the viewer. Point at it to expand the toolbar
 * **Restart** reconnects the session, even with `--no-reconnect`.
 * **ⓘ** shows the connection status, the active decoder and the shortcuts. It turns amber while connecting.
 
-Drag the toolbar, by its grip or anywhere on it, to move it out of the way; it keeps its place across resizes and fullscreen. **Ctrl+Alt+M** hides or shows it. These shortcuts use the physical Ctrl and Alt keys even with `--swap-ctrl-cmd`; every other key, including Esc, goes to the Mac.
+Drag the toolbar, by its grip or anywhere on it, to move it out of the way; it keeps its place across resizes and fullscreen. **Ctrl+Alt+M** hides or shows it. These shortcuts use the physical Ctrl and Alt keys even with `--swap-ctrl-cmd` or `--map`; every other key, including Esc, goes to the Mac.
 
 With `--capture-on-click`, clicking into the Mac captures input. After you release it with **Ctrl+Alt+G**, clicks don't capture again until you've switched to another window and back.
 

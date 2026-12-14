@@ -302,6 +302,7 @@ pub(super) fn video_rx(
     let mut last_evict = Instant::now();
     let mut polling = false;
     let mut loss = LossStats::new();
+    let mut first_adoption = true;
     let mut last_adopt = Instant::now();
     let mut bad = 0u64;
     let mut seen = std::collections::HashSet::new();
@@ -318,6 +319,9 @@ pub(super) fn video_rx(
                     }
                 } else if let Some(p) = srtp.unprotect(pkt) {
                     let now = Instant::now();
+                    if seen.is_empty() {
+                        shared.startup.mark("first_video_packet");
+                    }
                     shared.touch(&shared.last_video_packet);
                     shared.metrics.video_packets.fetch_add(1, Ordering::Relaxed);
                     shared.metrics.video_bytes.fetch_add(n as u64, Ordering::Relaxed);
@@ -425,6 +429,9 @@ pub(super) fn video_rx(
                 || shared.since_ms(&shared.last_frame) > SWITCH_AFTER_STALL_MS
                 || (reneg != 0 && shared.since_ms(&shared.renegotiated) < SWITCH_AFTER_REOFFER_MS);
             if let Some(backlog) = tiles.try_adopt(want, allow_switch) {
+                if std::mem::take(&mut first_adoption) {
+                    shared.startup.mark("first_video_stream_selected");
+                }
                 let ssrcs = tiles.ssrcs().to_vec();
                 asm.link(&ssrcs);
                 srtp.forget(|s| ssrcs.contains(&s));
@@ -590,6 +597,7 @@ const TILE_GATHER: Duration = Duration::from_millis(4);
 const TILE_GATHER_MAX: Duration = Duration::from_millis(25);
 
 struct DecodeLoop {
+    first_picture: bool,
     shared: Arc<Shared>,
     opts: DecoderOptions,
     fb: Sender<Feedback>,
@@ -882,6 +890,9 @@ impl DecodeLoop {
         let Some((tile, donl, recovered, epoch, concealed)) = self.origin.remove(&pic.pts) else {
             return;
         };
+        if std::mem::take(&mut self.first_picture) {
+            self.shared.startup.mark("first_decoded_picture");
+        }
         self.shared.metrics.picture(tile, epoch, self.shared.clock.now_ms(), Instant::now());
         self.shared.metrics.shown(concealed);
         if pic.damaged {
@@ -966,6 +977,7 @@ pub(super) fn decoder(shared: Arc<Shared>, rx: Receiver<DecoderMsg>, fb: Sender<
     shared.metrics.set_decoder(decoder.backend().name());
     let hw = decoder.backend().is_hw();
     let mut st = DecodeLoop {
+        first_picture: true,
         shared: shared.clone(),
         opts,
         fb,
