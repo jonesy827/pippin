@@ -120,6 +120,10 @@ struct Cli {
     /// --swap-ctrl-cmd.
     #[arg(long, value_name = "KEY=MODIFIER", value_delimiter = ',')]
     map: Vec<ui::keymap::Remap>,
+    /// Capture input when you click into the Mac: desktop shortcuts go to
+    /// the Mac and the mouse stays in the window until Ctrl+Alt+G.
+    #[arg(long)]
+    capture_on_click: bool,
     /// Video decoder. auto tries CUDA, then VAAPI, then software, and falls
     /// back further if a hardware decoder can't handle the stream.
     #[arg(long, value_enum, default_value_t = DecoderKind::Auto)]
@@ -415,6 +419,7 @@ fn connect(
         scale: cli.scale,
         auto_resize: !cli.no_auto_resize,
         modifiers: ui::keymap::ModifierMap::new(cli.swap_ctrl_cmd, &cli.map),
+        capture_on_click: cli.capture_on_click,
         reconnect: !cli.no_reconnect,
     };
     let result = ui::run(event_loop, cfg, opts);

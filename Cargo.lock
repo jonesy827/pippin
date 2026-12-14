@@ -2776,9 +2776,13 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-protocols",
  "wgpu",
  "winit",
  "wl-clipboard-rs",
+ "x11-dl",
 ]
 
 [[package]]
