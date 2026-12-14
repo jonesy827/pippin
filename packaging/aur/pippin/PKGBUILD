@@ -1,6 +1,6 @@
 # Maintainer: Michael Jones <mikej.ebay@gmail.com>
 pkgname=pippin
-pkgver=0.1.0
+pkgver=0.2.0
 pkgrel=1
 pkgdesc="Linux client for macOS high-performance Screen Sharing"
 arch=('x86_64' 'aarch64')
@@ -15,7 +15,7 @@ optdepends=(
 )
 options=('!lto')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('0a375abf7a40dba001560e8f13cb2cca6e11e04bbe067d9dfb82dd877795be02')
+sha256sums=('c82a0b5e6c266065f030530f33b84443209ed9e47554a97c8ef70893bea22127')
 
 prepare() {
   cd "$pkgname-$pkgver"
