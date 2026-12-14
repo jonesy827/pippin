@@ -60,6 +60,7 @@ const CONTROL_ACK_TIMEOUT: Duration = Duration::from_secs(25);
 /// Connection settings.
 #[derive(Clone)]
 pub struct Config {
+    pub startup: crate::Startup,
     pub host: Ipv4Addr,
     pub port: u16,
     pub user: String,
@@ -109,7 +110,16 @@ pub struct CursorShape {
     pub fresh: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConnectionStep {
+    Connecting,
+    SigningIn,
+    SettingUpDisplay,
+    WaitingForVideo,
+}
+
 pub enum Event {
+    Progress(ConnectionStep),
     Connected,
     /// New decoded pictures are waiting in the [`FrameStore`].
     Frame,
@@ -203,6 +213,7 @@ impl Clock {
 
 /// State shared by the session threads.
 pub struct Shared {
+    startup: crate::Startup,
     clock: Clock,
     stop: AtomicBool,
     control: OnceLock<Arc<Control>>,
@@ -276,6 +287,7 @@ impl Session {
     /// [`Event`]s.
     pub fn start(cfg: Config, display: DisplayRequest, sink: Arc<dyn EventSink>) -> Self {
         let shared = Arc::new(Shared {
+            startup: cfg.startup,
             clock: Clock(Instant::now()),
             stop: AtomicBool::new(false),
             control: OnceLock::new(),
@@ -488,6 +500,7 @@ fn run(cfg: Config, display: DisplayRequest, shared: Arc<Shared>, threads: &Mute
         return Ok(());
     }
 
+    cfg.startup.mark("session_start");
     if cfg.warmup
         && let Err(e) = handshake::warmup(addr) {
             tracing::warn!("warmup connection failed: {e:#}");
@@ -498,18 +511,27 @@ fn run(cfg: Config, display: DisplayRequest, shared: Arc<Shared>, threads: &Mute
 
     // Keep the local firewall's return path open for the host's media while
     // negotiating; the host may start streaming at any point.
-    let punching = Arc::new(AtomicBool::new(true));
+    shared.sink.emit(Event::Progress(ConnectionStep::SigningIn));
+    cfg.startup.mark("auth_start");
+    let (stop_punch, wait) = crossbeam_channel::bounded::<()>(0);
     let punch = {
-        let (c, v, flag) = (ctrl_sock.try_clone()?, video_sock.try_clone()?, punching.clone());
+        let (c, v) = (ctrl_sock.try_clone()?, video_sock.try_clone()?);
         thread::spawn(move || {
-            while flag.load(Ordering::Relaxed) {
+            loop {
                 let _ = c.send_to(&[0], ctrl_dest);
                 let _ = v.send_to(&[0], video_dest);
-                thread::sleep(Duration::from_millis(100));
+                if wait.recv_timeout(Duration::from_millis(100)) != Err(crossbeam_channel::RecvTimeoutError::Timeout) {
+                    break;
+                }
             }
         })
     };
     let params = ConnectParams {
+        on_authenticated: Box::new({
+            let shared = shared.clone();
+            move || shared.sink.emit(Event::Progress(ConnectionStep::SettingUpDisplay))
+        }),
+        startup: cfg.startup,
         addr,
         user: cfg.user.clone(),
         password: cfg.password.clone(),
@@ -533,7 +555,7 @@ fn run(cfg: Config, display: DisplayRequest, shared: Arc<Shared>, threads: &Mute
         })),
     };
     let negotiated = handshake::connect(&params);
-    punching.store(false, Ordering::Relaxed);
+    drop(stop_punch);
     let _ = punch.join();
     // A stopped session's verdict is stale: the caller has moved on.
     if let Some(hook) = cfg.on_auth.as_ref().filter(|_| !shared.stopped()) {
@@ -634,7 +656,7 @@ fn run(cfg: Config, display: DisplayRequest, shared: Arc<Shared>, threads: &Mute
         spawn(threads, "video-watchdog", move || video_watchdog(shared, host, answered, resumed));
     }
 
-    let mut rx = control::ControlReader::new(shared.clone(), control, clip_tx, fb_tx);
+    let mut rx = control::ControlReader::new(shared.clone(), control, clip_tx, fb_tx, neg.canvas.is_none());
     for msg in neg.pending {
         rx.dispatch(&msg);
     }

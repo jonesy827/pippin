@@ -10,6 +10,7 @@ use std::f32::consts::{FRAC_PI_2, TAU};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::session::ConnectionStep;
 use egui::{Align2, Color32, Id, Painter, Pos2, Rect, Response, Sense, Stroke, Ui, pos2, vec2};
 use winit::event::WindowEvent;
 use winit::keyboard::{KeyCode, ModifiersState};
@@ -37,6 +38,7 @@ pub(super) struct Actions {
 
 /// What the toolbar shows; owned by the app.
 pub(super) struct View<'a> {
+    pub progress: Option<ConnectionStep>,
     pub status: &'a str,
     pub connected: bool,
     pub decoder: &'a str,
@@ -184,6 +186,9 @@ impl Controls {
         let ctx = self.ctx.clone();
         let now = Instant::now();
         let mut out = ctx.run_ui(raw, |_ui| {
+            if let Some(step) = view.progress {
+                connection_progress(&ctx, step);
+            }
             if !self.visible {
                 self.rect = Rect::NOTHING;
                 self.dragging = false;
@@ -251,7 +256,8 @@ impl Controls {
             .checked_duration_since(now)
             .filter(|_| self.visible)
             .map(|d| d.min(Duration::from_millis(250)));
-        self.repaint_at = [delay, collapse]
+        let spinner = view.progress.map(|_| Duration::from_millis(80));
+        self.repaint_at = [delay, collapse, spinner]
             .into_iter()
             .flatten()
             .min()
@@ -361,6 +367,33 @@ fn handle(ui: &mut Ui) {
     let bar = Rect::from_center_size(pos2(rect.center().x, rect.top() + 5.0), vec2(40.0, 5.0));
     ui.painter().rect_filled(bar.expand(1.0), 4.0, Color32::from_black_alpha(90));
     ui.painter().rect_filled(bar, 3.0, Color32::from_white_alpha(150));
+}
+
+/// Paint directly on the canvas so the indicator has no input hit area.
+fn connection_progress(ctx: &egui::Context, step: ConnectionStep) {
+    let (number, label) = match step {
+        ConnectionStep::Connecting => (1, "Connecting to Mac"),
+        ConnectionStep::SigningIn => (2, "Signing in"),
+        ConnectionStep::SettingUpDisplay => (3, "Setting up display"),
+        ConnectionStep::WaitingForVideo => (4, "Waiting for desktop"),
+    };
+    let painter = ctx.layer_painter(egui::LayerId::background());
+    let center = ctx.content_rect().center();
+    let card = Rect::from_center_size(center, vec2(224.0, 64.0));
+    painter.rect_filled(card, 12.0, Color32::from_rgba_premultiplied(28, 31, 36, 245));
+    let spinner = pos2(card.left() + 32.0, center.y);
+    let tick = ctx.input(|i| (i.time * 12.0) as i32);
+    for i in 0..12 {
+        let angle = (i + tick).rem_euclid(12) as f32 * TAU / 12.0;
+        let dir = egui::Vec2::angled(angle);
+        let color = Color32::from_gray(68 + i as u8 * 16);
+        painter.line_segment([spinner + dir * 8.0, spinner + dir * 13.0], Stroke::new(2.3, color));
+    }
+    let left = card.left() + 60.0;
+    painter.text(pos2(left, center.y - 10.0), Align2::LEFT_CENTER, format!("Step {number} of 4"),
+        egui::FontId::proportional(12.0), Color32::LIGHT_GRAY);
+    painter.text(pos2(left, center.y + 9.0), Align2::LEFT_CENTER, label,
+        egui::FontId::proportional(17.0), Color32::WHITE);
 }
 
 fn info_tip(ui: &mut Ui, view: &View) {
@@ -497,6 +530,7 @@ mod display_tests {
     fn view(retina: bool) -> View<'static> {
         View {
             status: "Connected",
+            progress: None,
             connected: true,
             decoder: "software",
             half: false,
@@ -592,7 +626,17 @@ mod display_tests {
                 assert!(!r.controls.info_open, "a click elsewhere should close the card");
                 // Hidden with Ctrl+Alt+M: nothing is local.
                 r.controls.visible = false;
+                // Connection progress remains visible with the toolbar hidden.
+                // It never claims the pointer and stops scheduling animation
+                // frames as soon as the connection finishes.
+                for step in [ConnectionStep::Connecting, ConnectionStep::SigningIn,
+                    ConnectionStep::SettingUpDisplay, ConnectionStep::WaitingForVideo] {
+                    r.render(w, View { progress: Some(step), ..view(true) });
+                    assert!(r.controls.repaint_at.is_some());
+                    assert!(!r.controls.event(w, &moved(450.0, 300.0), false));
+                }
                 r.render(w, view(true));
+                assert!(r.controls.repaint_at.is_none());
                 assert!(!r.controls.event(w, &moved(restart.x as f64, restart.y as f64), false));
                 r.controls.visible = true;
                 if std::env::var_os("PIPPIN_SMOKE_HOVER").is_none() {
