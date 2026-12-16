@@ -7,7 +7,7 @@
 Install `flatpak-builder` and add Flathub, then from this directory:
 
 ```sh
-./update-cargo-sources.sh     # only after Cargo.lock changes
+./cargo-sources.py           # only after Cargo.lock changes
 flatpak-builder --user --install --install-deps-from=flathub --force-clean build dev.getpippin.Pippin.yml
 flatpak run dev.getpippin.Pippin my-mac.local -u alice
 ```
@@ -19,7 +19,7 @@ flatpak-builder --repo=repo --force-clean build dev.getpippin.Pippin.yml
 flatpak build-bundle repo pippin.flatpak dev.getpippin.Pippin
 ```
 
-`flatpak-builder` builds offline, so every crate in `Cargo.lock` is listed in `cargo-sources.json`. `update-cargo-sources.sh` regenerates it with [flatpak-cargo-generator](https://github.com/flatpak/flatpak-builder-tools/tree/master/cargo), which needs Python's `aiohttp` and `tomlkit`.
+`flatpak-builder` builds offline, so every crate in `Cargo.lock` is listed in `cargo-sources.json`. `cargo-sources.py` regenerates it from `Cargo.lock` alone: it needs Python 3.11 or newer and no network, since `Cargo.lock` has every crate's checksum and `flatpak-builder` checks each download against it. Its output matches [flatpak-cargo-generator](https://github.com/flatpak/flatpak-builder-tools/tree/master/cargo)'s for crates.io packages; it stops with an error if a git dependency is added, which would need that tool instead.
 
 ## Permissions
 

@@ -83,5 +83,5 @@ modules:
           - packaging/flatpak/build
           - packaging/flatpak/repo
       # Vendored crates for the offline build; regenerate with
-      # update-cargo-sources.sh whenever Cargo.lock changes.
+      # cargo-sources.py whenever Cargo.lock changes.
       - cargo-sources.json
