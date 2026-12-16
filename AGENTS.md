@@ -30,6 +30,7 @@ Tests marked `--ignored` need hardware or sample data:
 | `bench_threads` | A recorded stream in `PIPPIN_BENCH_HEVC` (record one with `PIPPIN_DUMP_HEVC`). |
 | `plays_on_default_device` | A working audio output. |
 | `resolves_through_avahi` | Avahi and a `.local` host on the network, named in `PIPPIN_TEST_MDNS_HOST`. |
+| `browses_for_macs` | Avahi. It prints the Macs it finds; services this machine publishes are left out. |
 
 ## Running the Viewer Without a Mac
 

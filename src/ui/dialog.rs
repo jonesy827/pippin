@@ -14,10 +14,13 @@ use winit::platform::run_on_demand::EventLoopExtRunOnDemand;
 use winit::window::{Window, WindowId};
 
 use super::Tagged;
+use crate::mdns;
 
 /// The window's width, in logical pixels; its height follows the contents.
 const WIDTH: f32 = 400.0;
 const MARGIN: f32 = 8.0;
+/// Width of the text fields, including the host's button.
+const FIELD_WIDTH: f32 = 260.0;
 
 /// What the dialog edits; also what it returns on Connect.
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -88,17 +91,52 @@ mod tests {
         lookups: std::rc::Rc<std::cell::Cell<u32>>,
     }
 
+    /// What the browser has found in these tests.
+    fn found() -> mdns::Found {
+        let mac = |name: &str, host: &str, ip: [u8; 4]| mdns::Mac {
+            name: name.into(),
+            host: host.into(),
+            address: ip.into(),
+        };
+        mdns::Found {
+            macs: vec![mac("Alice's Mac", "Alices-Mac.local", [10, 0, 0, 2]), mac("Studio", "", [10, 0, 0, 3])],
+            settled: true,
+            error: None,
+        }
+    }
+
     impl Run {
         fn new(fields: Fields, error: Option<&str>, keyring: bool) -> Self {
             let lookups = std::rc::Rc::<std::cell::Cell<u32>>::default();
             let count = lookups.clone();
-            let form = Form::new(fields, error.map(Into::into), keyring, move |h, u| {
+            let has_saved = move |h: &str, u: &str| {
                 count.set(count.get() + 1);
                 keyring && (h, u) == ("mac", "alice")
-            });
+            };
+            let form = Form::new(fields, error.map(Into::into), keyring, has_saved, found);
             let mut run = Self { form, ctx: Default::default(), lookups };
             run.send(vec![]);
             run
+        }
+
+        /// A click, over three frames like a real one.
+        fn click(&mut self, pos: egui::Pos2) -> Option<bool> {
+            let button = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            self.send(vec![egui::Event::PointerMoved(pos)]);
+            self.send(vec![button(true)]);
+            let action = self.send(vec![button(false)]);
+            // The popup shows from the frame after the click.
+            self.send(vec![]);
+            action
+        }
+
+        fn list_open(&self) -> bool {
+            egui::Popup::is_any_open(&self.ctx)
         }
 
         /// One frame with these events.
@@ -221,6 +259,61 @@ mod tests {
     }
 
     #[test]
+    fn picking_a_mac_fills_in_the_host() {
+        let mut run = Run::new(fields("", "alice", false), None, true);
+        assert!(run.form.mac_items.is_empty());
+        run.click(run.form.mac_button);
+        assert!(run.list_open());
+        assert_eq!(run.form.mac_items.len(), 2, "the list shows the Macs");
+        assert_eq!(run.click(run.form.mac_items[0]), None);
+        assert!(!run.list_open());
+        assert_eq!(run.form.fields.host, "Alices-Mac.local");
+        // None before: there was no host to ask about.
+        assert_eq!(run.lookups.get(), 1, "looked up the new host");
+        // The focus moved on to the password.
+        run.retype("pw");
+        assert_eq!(run.form.fields.password, "pw");
+        assert_eq!(run.press(egui::Key::Enter), Some(true));
+    }
+
+    #[test]
+    fn a_mac_without_a_host_name_fills_in_its_address() {
+        let mut run = Run::new(fields("", "alice", false), None, true);
+        run.click(run.form.mac_button);
+        run.click(run.form.mac_items[1]);
+        assert_eq!(run.form.fields.host, "10.0.0.3");
+    }
+
+    #[test]
+    fn keys_close_the_list_before_the_dialog() {
+        let mut run = Run::new(fields("mac", "alice", true), None, true);
+        run.click(run.form.mac_button);
+        assert!(run.list_open());
+        assert_eq!(run.press(egui::Key::Enter), None, "doesn't connect from the list");
+        assert!(run.list_open());
+        assert_eq!(run.press(egui::Key::Escape), None);
+        assert!(!run.list_open());
+        assert_eq!(run.form.fields.host, "mac");
+        assert_eq!(run.press(egui::Key::Escape), Some(false));
+    }
+
+    #[test]
+    fn enter_on_the_list_button_connects() {
+        let mut run = Run::new(fields("mac", "alice", true), None, true);
+        // Back from the password, past the user, to the button.
+        for _ in 0..2 {
+            run.send(vec![key(egui::Key::Tab, egui::Modifiers::SHIFT)]);
+            run.send(vec![]);
+        }
+        assert_eq!(run.press(egui::Key::Enter), Some(true));
+        assert!(!run.list_open());
+        // Space opens it.
+        run.press(egui::Key::Space);
+        run.send(vec![]);
+        assert!(run.list_open());
+    }
+
+    #[test]
     fn height_fits_the_contents() {
         let height = |error, keyring| Run::new(fields("mac", "alice", true), error, keyring).form.measure();
         let plain = height(None, true);
@@ -247,6 +340,7 @@ struct Dialog {
     ctx: egui::Context,
     gpu: Option<Gpu>,
     form: Form,
+    browser: Arc<mdns::Browser>,
     result: Option<Fields>,
     failure: Option<anyhow::Error>,
     repaint_at: Option<Instant>,
@@ -266,11 +360,18 @@ struct Form {
     looked_up: (String, String),
     /// Whether the keyring works; its checkbox is hidden without one.
     keyring: bool,
+    /// The Macs found on the network so far.
+    discovered: Box<dyn Fn() -> mdns::Found>,
     /// Height of the contents, as of the last layout.
     height: f32,
     /// Somewhere to click on the password checkbox.
     #[cfg(test)]
     password_box: egui::Pos2,
+    /// The button listing Macs, and the Macs in its list when open.
+    #[cfg(test)]
+    mac_button: egui::Pos2,
+    #[cfg(test)]
+    mac_items: Vec<egui::Pos2>,
 }
 
 impl Form {
@@ -279,6 +380,7 @@ impl Form {
         error: Option<String>,
         keyring: bool,
         has_saved: impl Fn(&str, &str) -> bool + 'static,
+        discovered: impl Fn() -> mdns::Found + 'static,
     ) -> Self {
         let mut form = Self {
             fields,
@@ -288,9 +390,14 @@ impl Form {
             saved: false,
             looked_up: Default::default(),
             keyring,
+            discovered: Box::new(discovered),
             height: 0.0,
             #[cfg(test)]
             password_box: Default::default(),
+            #[cfg(test)]
+            mac_button: Default::default(),
+            #[cfg(test)]
+            mac_items: Vec::new(),
         };
         // Leaves the checkbox as given, so that it survives a failed attempt
         // even when the Mac rejected the saved password and it's gone.
@@ -327,6 +434,12 @@ impl Form {
     fn ui(&mut self, ui: &mut egui::Ui) -> Option<bool> {
         let mut action = None;
         let (enter, esc) = ui.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
+        // While the list of Macs is open, Esc closes it and Enter picks the
+        // focused Mac; neither closes the dialog.
+        let list_open = egui::Popup::is_any_open(ui.ctx());
+        let (enter, esc) = (enter && !list_open, esc && !list_open);
+        let found = (self.discovered)();
+        let mut picker = Picker::default();
         let frame = egui::Frame::central_panel(ui.style()).inner_margin(MARGIN);
         egui::CentralPanel::default().frame(frame).show(ui, |ui| {
             ui.add_space(4.0);
@@ -346,7 +459,17 @@ impl Form {
                     // and go.
                     let hint = if secret && self.saved { "Saved in keyring" } else { "" };
                     let edit = egui::TextEdit::singleline(value).password(secret).hint_text(hint);
-                    let r = ui.add(edit.desired_width(260.0));
+                    let r = if label == "Host" {
+                        ui.horizontal(|ui| {
+                            let button = ui.spacing().interact_size.y + ui.spacing().item_spacing.x;
+                            let r = ui.add(edit.desired_width(FIELD_WIDTH - button));
+                            picker = mac_picker(ui, &found, enter);
+                            r
+                        })
+                        .inner
+                    } else {
+                        ui.add(edit.desired_width(FIELD_WIDTH))
+                    };
                     // The password comes last and is the fallback, so there
                     // is always a focus, and Enter connects from it.
                     if focus.is_none() && (empty || secret) {
@@ -361,6 +484,18 @@ impl Form {
                     ui.memory_mut(|m| m.request_focus(id));
                 }
                 self.focused = true;
+            }
+            #[cfg(test)]
+            {
+                self.mac_button = picker.button;
+                self.mac_items = picker.items;
+            }
+            if let Some(host) = picker.picked {
+                self.fields.host = host;
+                target_changed = true;
+                // On to the first empty field, or the password.
+                self.focused = false;
+                ui.ctx().request_repaint();
             }
             // A click on the checkbox can be what takes the focus off a
             // changed host or user; it's about the tick that was on screen.
@@ -413,6 +548,52 @@ impl Form {
     }
 }
 
+/// What [`mac_picker`] did this frame.
+#[derive(Default)]
+struct Picker {
+    /// The host to connect to, once a Mac is picked.
+    picked: Option<String>,
+    #[cfg_attr(not(test), allow(dead_code))]
+    button: egui::Pos2,
+    #[cfg_attr(not(test), allow(dead_code))]
+    items: Vec<egui::Pos2>,
+}
+
+/// A button that lists the Macs on the network, for filling in the host.
+fn mac_picker(ui: &mut egui::Ui, found: &mdns::Found, enter: bool) -> Picker {
+    let size = egui::Vec2::splat(ui.spacing().interact_size.y);
+    let button = ui.add_sized(size, egui::Button::new("🔍")).on_hover_text("Find Macs on this network");
+    let mut picker = Picker { button: button.rect.center(), ..Default::default() };
+    // Enter on the focused button means Connect, as on the checkboxes.
+    egui::Popup::menu(&button)
+        .open_memory((button.clicked() && !enter).then_some(egui::SetOpenCommand::Toggle))
+        .align(egui::RectAlign::BOTTOM_END)
+        .width(FIELD_WIDTH)
+        .show(|ui| {
+            ui.label(egui::RichText::new("Macs with Screen Sharing on").small().weak());
+            let note = match (&found.error, found.macs.is_empty(), found.settled) {
+                (Some(e), ..) => Some(e.as_str()),
+                (None, true, false) => Some("Searching…"),
+                (None, true, true) => Some("None found"),
+                (None, false, _) => None,
+            };
+            if let Some(note) = note {
+                ui.label(note);
+            }
+            egui::ScrollArea::vertical().max_height(160.0).show(ui, |ui| {
+                for mac in &found.macs {
+                    let address = egui::RichText::new(mac.address.to_string()).weak();
+                    let r = ui.add(egui::Button::new(&mac.name).right_text(address)).on_hover_text(&mac.host);
+                    picker.items.push(r.rect.center());
+                    if r.clicked() {
+                        picker.picked = Some(mac.target());
+                    }
+                }
+            });
+        });
+    picker
+}
+
 impl Dialog {
     fn create(&mut self, el: &ActiveEventLoop) -> Result<Gpu> {
         let attrs = super::app_window_attributes()
@@ -420,6 +601,9 @@ impl Dialog {
             .with_inner_size(LogicalSize::new(WIDTH, self.form.measure()))
             .with_resizable(false);
         let window = Arc::new(el.create_window(attrs).context("creating dialog window")?);
+        // Redraws only when the Macs found change.
+        let w = window.clone();
+        self.browser.on_change(move || w.request_redraw());
         let size = window.inner_size();
         let surface = self.instance.create_surface(window.clone()).context("creating surface")?;
         let adapter = pollster::block_on(self.instance.request_adapter(&wgpu::RequestAdapterOptions {
@@ -607,16 +791,25 @@ pub fn run(
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle_from_env(Box::new(
         el.owned_display_handle(),
     )));
+    let browser = Arc::new(mdns::Browser::start());
+    let found = {
+        let browser = browser.clone();
+        move || browser.found()
+    };
     let mut app = Dialog {
         instance,
         ctx: egui::Context::default(),
         gpu: None,
-        form: Form::new(fields, error, keyring, has_saved),
+        form: Form::new(fields, error, keyring, has_saved, found),
+        browser,
         result: None,
         failure: None,
         repaint_at: None,
     };
-    el.run_app_on_demand(&mut app)?;
+    let ran = el.run_app_on_demand(&mut app);
+    // Drops its hold on the window here, on this thread.
+    app.browser.stop();
+    ran?;
     if let Some(e) = app.failure {
         return Err(e);
     }

@@ -31,7 +31,7 @@ flatpak build-bundle repo pippin.flatpak dev.getpippin.Pippin
 | `--socket=pulseaudio` | The Mac's sound. `cpal` plays through ALSA, which the runtime routes to PulseAudio or PipeWire. |
 | `--talk-name=org.freedesktop.secrets` | Saving and reading passwords in the desktop keyring. Without it, the **Remember password** checkbox is hidden. |
 | `--talk-name=org.freedesktop.Notifications` | Error notifications when `pippin` is launched from the app menu, where nothing sees `stderr`. |
-| `--system-talk-name=org.freedesktop.Avahi` | Resolving `.local` names such as `my-mac.local`. The sandbox has no `nss-mdns`, so `pippin` asks Avahi over D-Bus when the system resolver fails (`src/mdns.rs`). |
+| `--system-talk-name=org.freedesktop.Avahi` | Listing the Macs on the network in the connect dialog, and resolving `.local` names such as `my-mac.local`. The sandbox has no `nss-mdns`, so `pippin` asks Avahi over D-Bus when the system resolver fails (`src/mdns.rs`). |
 
 `pippin` gets no access to your files. The dialog's last connection is kept in `~/.var/app/dev.getpippin.Pippin/.local/state/pippin/` instead of `~/.local/state/pippin/`.
 

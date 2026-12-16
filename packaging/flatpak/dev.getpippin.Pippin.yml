@@ -26,7 +26,8 @@ finish-args:
   - --talk-name=org.freedesktop.secrets
   # Error notifications when launched from the app menu (notify-send).
   - --talk-name=org.freedesktop.Notifications
-  # Resolving my-mac.local: the sandbox has no nss-mdns, so pippin asks Avahi.
+  # Finding Macs for the connect dialog, and resolving my-mac.local: the
+  # sandbox has no nss-mdns, so pippin asks Avahi.
   - --system-talk-name=org.freedesktop.Avahi
 
 cleanup:

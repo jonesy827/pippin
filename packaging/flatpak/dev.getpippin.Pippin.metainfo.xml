@@ -21,6 +21,7 @@
       <li>Resizes the Mac's display to fit the window</li>
       <li>Renders the cursor locally so mouse movement feels instant</li>
       <li>Hardware decoding via CUDA or VAAPI where supported</li>
+      <li>Finds the Macs on your network</li>
       <li>Two-way clipboard for text and images</li>
       <li>Sends desktop shortcuts to the Mac on request, with remappable modifier keys</li>
     </ul>
