@@ -122,6 +122,7 @@ When prompted in a terminal, `pippin` offers to save your password to the deskto
 A small handle rests at the top of the viewer. Point at it to expand the toolbar:
 
 * **½** streams at half resolution: a quarter of the pixels, so less bandwidth and softer text. On a 2× screen the Mac's layout is unchanged; on a 1× screen the Mac's desktop also appears twice as large.
+* **Touch** (the trackpad) switches the touchscreen between trackpad and direct touch. See [Touchscreens](#touchscreens).
 * **Fullscreen** toggles borderless fullscreen (also **Ctrl+Alt+Enter**).
 * **Capture input** (the padlock, also **Ctrl+Alt+G**) sends your desktop's own shortcuts, such as `Super` combinations, to the Mac and keeps the mouse in the window. **Ctrl+Alt+G** releases it again; so does switching to another window. Some desktops ask permission first or keep a few shortcuts; **ⓘ** shows if something isn't captured. On X11, release it before you leave: many screen lockers can't lock while input is captured.
 * **Restart** reconnects the session, even with `--no-reconnect`.
@@ -132,6 +133,19 @@ Drag the toolbar, by its grip or anywhere on it, to move it out of the way; it k
 With `--capture-on-click`, clicking into the Mac captures input. After you release it with **Ctrl+Alt+G**, clicks don't capture again until you've switched to another window and back.
 
 The toolbar never takes the keyboard, and it only takes the mouse while the pointer is over it. Resolution persists across reconnects during this run, and changing it also resizes the remote display with `--no-auto-resize`.
+
+## Touchscreens
+
+On a touchscreen, `pippin` turns touches into mouse input. It starts in trackpad mode, where the pointer stays put and your finger nudges it like a laptop trackpad:
+
+* Drag one finger to move the pointer.
+* Tap to click, and tap twice to double-click. A single tap clicks after a short wait, in case a second tap follows.
+* Tap, then touch again and move, to drag with the button held.
+* Tap with two fingers to right-click, and swipe with two fingers to scroll.
+
+The **Touch** button switches to direct touch: the pointer jumps to your finger, a tap clicks there at once, and touching then moving drags. Two fingers still right-click and scroll. Touches that start on the toolbar go to the toolbar.
+
+Touch doesn't move your desktop's own pointer, so `pippin` draws a small ring where clicks land. Using a mouse hides it.
 
 ## Performance & Troubleshooting
 
