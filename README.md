@@ -55,6 +55,17 @@ nix profile install github:jonesy827/pippin
 nix develop
 ```
 
+### Flatpak
+A Flatpak manifest lives in `packaging/flatpak/`. It isn't on Flathub yet; build and install it from a checkout of this repository:
+
+```sh
+cd pippin/packaging/flatpak
+flatpak-builder --user --install --install-deps-from=flathub --force-clean build dev.getpippin.Pippin.yml
+flatpak run dev.getpippin.Pippin my-mac.local -u alice
+```
+
+The Flatpak includes audio and hardware decoding. Its permissions, and how it differs from a native install, are described in [packaging/flatpak/README.md](packaging/flatpak/README.md).
+
 ### Cargo (All Other Distros)
 Building from source requires **Rust 1.95 or newer** (use [rustup](https://rustup.rs) if your distro's package is older), along with `clang`, `pkg-config`, FFmpeg development headers, and ALSA:
 
@@ -172,6 +183,7 @@ cargo test
 * **Decoder Tests:** Marked `--ignored` by default as they require sample HEVC streams in `PIPPIN_TEST_HEVC_DIR`. You can generate these using FFmpeg (`testsrc2` + `libx265`); see `src/video/decoder.rs` for expected filenames.
 * **Network Telemetry:** Pass `--stats-json FILE` to log per-second metrics (schema in `src/session/metrics.rs`).
 * **Live Control:** Set `PIPPIN_CONTROL_FIFO=/tmp/pippin.ctl` to adjust parameters on the fly (e.g., `echo 'render_scale 0.5' > /tmp/pippin.ctl`). Supported commands (`render_scale`, `after_loss`, `hold`, `recovery`, `ltr`, `fps`, `keyframe`, `restart`) are documented in `src/session/operating.rs`.
+* **Flatpak Packaging:** The manifest lives in `packaging/flatpak/`. After changing `Cargo.lock`, run `packaging/flatpak/update-cargo-sources.sh` to regenerate `cargo-sources.json`, and add new releases to the metainfo file there.
 * **AUR Packaging:** AUR package definitions live in `packaging/aur/`. After tagging a release, bump `pkgver` in `packaging/aur/pippin/PKGBUILD`, then run `updpkgsums` and `makepkg --printsrcinfo > .SRCINFO` before pushing to the AUR.
 
 ## Support

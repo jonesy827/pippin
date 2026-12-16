@@ -50,6 +50,8 @@ x11-dl = "2.21"
 cpal = "0.15.3"
 libloading = "0.8.9"
 keyring = { version = "3", features = ["async-secret-service", "async-io", "crypto-rust"] }
+# Already pulled in by keyring; used directly to ask Avahi for .local names.
+zbus = "4.4"
 egui = "0.36"
 egui-wgpu = { version = "0.36", default-features = false }
 egui-winit = { version = "0.36", default-features = false, features = ["clipboard", "wayland", "x11"] }

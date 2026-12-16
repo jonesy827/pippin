@@ -2783,6 +2783,7 @@ dependencies = [
  "winit",
  "wl-clipboard-rs",
  "x11-dl",
+ "zbus",
 ]
 
 [[package]]

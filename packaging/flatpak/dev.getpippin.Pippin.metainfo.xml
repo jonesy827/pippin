@@ -1,0 +1,71 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>dev.getpippin.Pippin</id>
+  <name>pippin</name>
+  <summary>Connect to a Mac's Screen Sharing in high-performance mode</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>AGPL-3.0-or-later</project_license>
+  <developer id="dev.getpippin">
+    <name>pippin contributors</name>
+  </developer>
+
+  <description>
+    <p>
+      pippin brings macOS High-Performance Screen Sharing to Linux. Normally reserved for
+      Mac-to-Mac connections, Apple's high-performance mode delivers low-latency,
+      color-accurate remote desktop sessions. pippin connects directly to the Mac's built-in
+      screen sharing server, with no third-party software on macOS.
+    </p>
+    <ul>
+      <li>Sharp HEVC 4:4:4 video with system audio</li>
+      <li>Resizes the Mac's display to fit the window</li>
+      <li>Renders the cursor locally so mouse movement feels instant</li>
+      <li>Hardware decoding via CUDA or VAAPI where supported</li>
+      <li>Two-way clipboard for text and images</li>
+      <li>Sends desktop shortcuts to the Mac on request, with remappable modifier keys</li>
+    </ul>
+    <p>
+      Needs a Mac with Apple Silicon running macOS Sonoma (14.0) or later, with Screen
+      Sharing turned on.
+    </p>
+  </description>
+
+  <launchable type="desktop-id">dev.getpippin.Pippin.desktop</launchable>
+  <url type="homepage">https://getpippin.dev</url>
+  <url type="bugtracker">https://github.com/jonesy827/pippin/issues</url>
+  <url type="vcs-browser">https://github.com/jonesy827/pippin</url>
+  <url type="donation">https://ko-fi.com/jonesy827</url>
+  <url type="contribute">https://github.com/jonesy827/pippin/blob/main/CONTRIBUTING.md</url>
+
+  <categories>
+    <category>Network</category>
+    <category>RemoteAccess</category>
+  </categories>
+  <keywords>
+    <keyword>mac</keyword>
+    <keyword>macos</keyword>
+    <keyword>screen sharing</keyword>
+    <keyword>vnc</keyword>
+    <keyword>remote desktop</keyword>
+  </keywords>
+
+  <recommends>
+    <control>keyboard</control>
+    <control>pointing</control>
+    <display_length compare="ge">768</display_length>
+  </recommends>
+  <supports>
+    <internet>always</internet>
+  </supports>
+
+  <content_rating type="oars-1.1"/>
+
+  <releases>
+    <release version="0.2.0" date="2026-12-14">
+      <url type="details">https://github.com/jonesy827/pippin/releases/tag/v0.2.0</url>
+    </release>
+    <release version="0.1.0" date="2026-10-13">
+      <url type="details">https://github.com/jonesy827/pippin/releases/tag/v0.1.0</url>
+    </release>
+  </releases>
+</component>

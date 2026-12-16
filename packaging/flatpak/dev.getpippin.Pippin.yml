@@ -1,0 +1,87 @@
+app-id: dev.getpippin.Pippin
+runtime: org.freedesktop.Platform
+runtime-version: '26.08'
+sdk: org.freedesktop.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+  # libclang for bindgen, which reads the FFmpeg headers in build.rs.
+  - org.freedesktop.Sdk.Extension.llvm22
+command: pippin
+rename-desktop-file: pippin.desktop
+rename-icon: pippin
+
+# Why each permission is needed: see README.md next to this file.
+finish-args:
+  # RFB control connection (TCP) and SRTP media (UDP 5900/5901).
+  - --share=network
+  # Window: Wayland, or X11 where there is no Wayland. ipc is for X11's MIT-SHM.
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --share=ipc
+  # wgpu rendering plus VAAPI and CUDA decoding (also exposes /dev/nvidia*).
+  - --device=dri
+  # The Mac's sound: cpal uses ALSA, which the runtime routes to PulseAudio/PipeWire.
+  - --socket=pulseaudio
+  # Saved passwords in the desktop keyring (Secret Service).
+  - --talk-name=org.freedesktop.secrets
+  # Error notifications when launched from the app menu (notify-send).
+  - --talk-name=org.freedesktop.Notifications
+  # Resolving my-mac.local: the sandbox has no nss-mdns, so pippin asks Avahi.
+  - --system-talk-name=org.freedesktop.Avahi
+
+cleanup:
+  - /include
+  - /lib/pkgconfig
+  - /lib/cmake
+  - '*.la'
+  - '*.a'
+
+modules:
+  # Decodes the Mac's AAC-ELD audio; pippin dlopens it. Neither the runtime nor
+  # its codecs-extra extension ships it. HEVC decoding comes from the runtime's
+  # codecs-extra extension, which Flatpak installs with the runtime.
+  - name: fdk-aac
+    buildsystem: cmake-ninja
+    config-opts:
+      - -DCMAKE_BUILD_TYPE=Release
+      - -DBUILD_PROGRAMS=OFF
+    sources:
+      - type: archive
+        url: https://github.com/mstorsjo/fdk-aac/archive/refs/tags/v2.0.3.tar.gz
+        sha256: e25671cd96b10bad896aa42ab91a695a9e573395262baed4e4a2ff178d6a3a78
+    post-install:
+      - install -Dm644 NOTICE /app/share/licenses/fdk-aac/NOTICE
+
+  - name: pippin
+    buildsystem: simple
+    build-options:
+      append-path: /usr/lib/sdk/rust-stable/bin:/usr/lib/sdk/llvm22/bin
+      prepend-ld-library-path: /usr/lib/sdk/llvm22/lib
+      env:
+        CARGO_HOME: /run/build/pippin/cargo
+        CARGO_NET_OFFLINE: 'true'
+        LIBCLANG_PATH: /usr/lib/sdk/llvm22/lib
+    build-commands:
+      - cargo build --release --locked --offline
+      - install -Dm755 target/release/pippin -t /app/bin
+      - install -Dm644 assets/pippin.desktop -t /app/share/applications
+      - install -Dm644 assets/pippin.svg -t /app/share/icons/hicolor/scalable/apps
+      - install -Dm644 packaging/flatpak/dev.getpippin.Pippin.metainfo.xml -t /app/share/metainfo
+    sources:
+      # The local checkout. For a release (e.g. on Flathub), use the tag instead:
+      #   - type: git
+      #     url: https://github.com/jonesy827/pippin.git
+      #     tag: v0.2.0
+      #     commit: <the tag's commit>
+      - type: dir
+        path: ../..
+        skip:
+          - .git
+          - target
+          - reference
+          - .flatpak-builder
+          - packaging/flatpak/build
+          - packaging/flatpak/repo
+      # Vendored crates for the offline build; regenerate with
+      # update-cargo-sources.sh whenever Cargo.lock changes.
+      - cargo-sources.json
