@@ -7,6 +7,7 @@ pub mod dialog;
 pub mod keymap;
 mod reconnect;
 mod render;
+mod touchpad;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -15,7 +16,7 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
-use winit::event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta, Touch, TouchPhase, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
 use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
@@ -96,6 +97,10 @@ struct App {
     resize_due: Option<Instant>,
 
     cursor_pos: Option<PhysicalPosition<f64>>,
+    /// The touchscreen moved the pointer last, so draw it ourselves: touch
+    /// doesn't move the window system's cursor.
+    touch_cursor: bool,
+    touchpad: touchpad::Touchpad,
     buttons: u8,
     scroll_accum: f64,
     modifiers: ModifiersState,
@@ -194,6 +199,12 @@ impl App {
         if actions.capture {
             self.toggle_capture();
         }
+        if actions.touch_mode {
+            self.touchpad.direct = !self.touchpad.direct;
+            if let Some(r) = &mut self.renderer {
+                r.controls.toast(if self.touchpad.direct { "Touch: direct" } else { "Touch: trackpad" });
+            }
+        }
         if let Some(scale) = actions.render_scale {
             self.cfg.op.lock().render_scale = scale;
             self.send_resize();
@@ -276,6 +287,70 @@ impl App {
             // Each press/release pair is one wheel click on the host.
             self.send_pointer(self.buttons | bit);
             self.send_pointer(self.buttons);
+        }
+    }
+
+    /// A touchscreen event, used like a trackpad or a touchscreen (see `touchpad`).
+    fn touch(&mut self, t: &Touch) {
+        if t.phase == TouchPhase::Started
+            && let (Some(r), Some(w)) = (&self.renderer, &self.window)
+            && r.controls.owns(w, t.location)
+        {
+            self.touchpad.ignore(t.id);
+            return;
+        }
+        for a in self.touchpad.handle(t, Instant::now()) {
+            self.touch_action(a);
+        }
+    }
+
+    fn touch_action(&mut self, a: touchpad::Action) {
+        use touchpad::{Action, Button};
+        let Some(w) = self.window.clone() else { return };
+        if !self.touch_cursor || self.cursor_pos.is_none() {
+            let size = w.inner_size();
+            self.cursor_pos = self.cursor_pos.or(Some(PhysicalPosition::new(size.width as f64 / 2.0, size.height as f64 / 2.0)));
+            self.touch_cursor = true;
+            w.request_redraw();
+        }
+        let click = |app: &mut Self, bit: u8| {
+            app.send_pointer(app.buttons | bit);
+            app.send_pointer(app.buttons);
+        };
+        match a {
+            Action::Move(..) | Action::MoveTo(_) => {
+                let size = w.inner_size();
+                let p = match a {
+                    Action::MoveTo(p) => p,
+                    Action::Move(dx, dy) => {
+                        let p = self.cursor_pos.unwrap_or_default();
+                        PhysicalPosition::new(p.x + dx, p.y + dy)
+                    }
+                    _ => unreachable!(),
+                };
+                self.cursor_pos = Some(PhysicalPosition::new(
+                    p.x.clamp(0.0, size.width.saturating_sub(1) as f64),
+                    p.y.clamp(0.0, size.height.saturating_sub(1) as f64),
+                ));
+                self.send_pointer(self.buttons);
+                w.request_redraw();
+            }
+            // Fingers moving down scroll up, like a trackpad's natural scrolling.
+            Action::Scroll(dy) => self.scroll(dy / w.scale_factor()),
+            Action::Click(Button::Left) => click(self, BTN_LEFT),
+            Action::Click(Button::Right) => click(self, BTN_RIGHT),
+            Action::DoubleClick => {
+                click(self, BTN_LEFT);
+                click(self, BTN_LEFT);
+            }
+            Action::Press => {
+                self.buttons |= BTN_LEFT;
+                self.send_pointer(self.buttons);
+            }
+            Action::Release => {
+                self.buttons &= !BTN_LEFT;
+                self.send_pointer(self.buttons);
+            }
         }
     }
 
@@ -519,6 +594,10 @@ impl ApplicationHandler<Tagged> for App {
         // so a click right after leaving it lands under the visible pointer.
         if let WindowEvent::CursorMoved { position, .. } = &event {
             self.cursor_pos = Some(*position);
+            if self.touch_cursor {
+                self.touch_cursor = false;
+                if let Some(w) = &self.window { w.request_redraw(); }
+            }
         }
         if let WindowEvent::KeyboardInput { event: ref key, is_synthetic: false, .. } = event
             && let PhysicalKey::Code(code) = key.physical_key
@@ -593,6 +672,8 @@ impl ApplicationHandler<Tagged> for App {
                         retina,
                         fullscreen: w.fullscreen().is_some(),
                         captured,
+                        trackpad: !self.touchpad.direct,
+                        touch_cursor: self.cursor_pos.filter(|_| self.touch_cursor).map(|p| (p.x as f32, p.y as f32)),
                     };
                     let actions = r.render(w, view);
                     if self.progress.is_some() && !r.waiting_for_desktop() {
@@ -640,6 +721,7 @@ impl ApplicationHandler<Tagged> for App {
                 }
                 self.send_pointer(self.buttons);
             }
+            WindowEvent::Touch(t) => self.touch(&t),
             WindowEvent::MouseWheel { delta, .. } => {
                 let points = match delta {
                     MouseScrollDelta::LineDelta(_, y) => y as f64 * SCROLL_POINTS_PER_LINE,
@@ -666,11 +748,14 @@ impl ApplicationHandler<Tagged> for App {
             self.ui_due = None;
             if let Some(w) = &self.window { w.request_redraw(); }
         }
+        if let Some(a) = self.touchpad.tick(Instant::now()) {
+            self.touch_action(a);
+        }
         if self.resize_due.is_some_and(|t| Instant::now() >= t) {
             self.resize_due = None;
             self.send_resize();
         }
-        let wake = [self.resize_due, self.retry_due, self.ui_due].into_iter().flatten().min();
+        let wake = [self.resize_due, self.retry_due, self.ui_due, self.touchpad.deadline()].into_iter().flatten().min();
         el.set_control_flow(match wake {
             Some(due) => ControlFlow::WaitUntil(due),
             None => ControlFlow::Wait,
@@ -714,6 +799,8 @@ pub fn run(event_loop: &mut EventLoop<Tagged>, cfg: Config, opts: Options) -> Re
         resize_pending: false,
         resize_due: None,
         cursor_pos: None,
+        touch_cursor: false,
+        touchpad: touchpad::Touchpad::default(),
         buttons: 0,
         scroll_accum: 0.0,
         modifiers: ModifiersState::empty(),

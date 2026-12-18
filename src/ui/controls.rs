@@ -41,6 +41,8 @@ pub(super) struct Actions {
     pub restart: bool,
     /// Capture or release input.
     pub capture: bool,
+    /// Switch the touchscreen between trackpad and direct touch.
+    pub touch_mode: bool,
     pub render_scale: Option<f64>,
 }
 
@@ -56,6 +58,10 @@ pub(super) struct View<'a> {
     pub retina: bool,
     pub fullscreen: bool,
     pub captured: Option<Captured>,
+    /// The touchscreen works as a trackpad rather than direct touch.
+    pub trackpad: bool,
+    /// Where to draw the pointer the touchscreen drives, in window pixels.
+    pub touch_cursor: Option<(f32, f32)>,
 }
 
 pub(super) struct Controls {
@@ -134,6 +140,12 @@ impl Controls {
             && (self.dragging || (!self.remote_busy && self.pointer.is_some_and(|p| self.rect.contains(p))))
     }
 
+    /// A touch at this window position belongs to the toolbar.
+    pub fn owns(&self, window: &Window, pos: winit::dpi::PhysicalPosition<f64>) -> bool {
+        let ppp = egui_winit::pixels_per_point(&self.ctx, window);
+        self.visible && self.rect.expand(4.0).contains(pos2(pos.x as f32 / ppp, pos.y as f32 / ppp))
+    }
+
     fn near(&self, p: Option<Pos2>) -> bool {
         p.is_some_and(|p| self.rect.expand(NEAR).contains(p))
     }
@@ -209,6 +221,9 @@ impl Controls {
             }
             if let Some(step) = view.progress {
                 connection_progress(&ctx, step);
+            }
+            if let Some((x, y)) = view.touch_cursor {
+                touch_cursor(&ctx, x, y);
             }
             if !self.visible {
                 self.rect = Rect::NOTHING;
@@ -331,6 +346,15 @@ impl Controls {
                         actions.render_scale = Some(if view.half { 1.0 } else { 0.5 });
                     }
 
+                    let tip = if view.trackpad {
+                        "Touch: trackpad\nDrag a finger to move the pointer, tap to click.\nClick for direct touch."
+                    } else {
+                        "Touch: direct\nTap where you want to click; touch and move to drag.\nClick for trackpad mode."
+                    };
+                    if self.button(ui, "touch", view.trackpad, tip, trackpad).clicked() {
+                        actions.touch_mode = true;
+                    }
+
                     let fs = view.fullscreen;
                     let tip = if fs { "Exit fullscreen  (Ctrl+Alt+Enter)" } else { "Fullscreen  (Ctrl+Alt+Enter)" };
                     if self.button(ui, "fullscreen", false, tip, |p, r, c| fullscreen(p, r, c, fs)).clicked() {
@@ -404,6 +428,15 @@ fn handle(ui: &mut Ui, captured: bool) {
     ui.painter().rect_filled(bar.expand(1.0), 4.0, Color32::from_black_alpha(90));
     let color = if captured { CAPTURED } else { Color32::from_white_alpha(150) };
     ui.painter().rect_filled(bar, 3.0, color);
+}
+
+/// The touchscreen's pointer: a dot centred on where clicks land.
+fn touch_cursor(ctx: &egui::Context, x: f32, y: f32) {
+    let ppp = ctx.pixels_per_point();
+    let at = pos2(x / ppp, y / ppp);
+    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, Id::new("touch-cursor")));
+    painter.circle(at, 7.0, Color32::from_black_alpha(90), Stroke::new(1.5, Color32::WHITE));
+    painter.circle_filled(at, 1.5, Color32::WHITE);
 }
 
 /// Paint directly on the canvas so the indicator has no input hit area.
@@ -488,6 +521,12 @@ fn grip(p: &Painter, r: Rect, c: Color32) {
             p.circle_filled(r.center() + vec2(dx, dy), 1.3, c);
         }
     }
+}
+
+/// A trackpad: a rounded pad with a pointer dot.
+fn trackpad(p: &Painter, r: Rect, c: Color32) {
+    p.rect_stroke(r.shrink2(vec2(0.0, 1.5)), 2.5, Stroke::new(1.6, c), egui::StrokeKind::Middle);
+    p.circle_filled(r.center() + vec2(1.5, -1.0), 1.8, c);
 }
 
 /// Corner brackets: pointing out to enter fullscreen, in to leave it.
@@ -619,6 +658,8 @@ mod display_tests {
             retina,
             fullscreen: false,
             captured: None,
+            trackpad: true,
+            touch_cursor: None,
         }
     }
 
@@ -655,6 +696,7 @@ mod display_tests {
                 let a = r.render(w, view(true));
                 actions.restart |= a.restart;
                 actions.capture |= a.capture;
+                actions.touch_mode |= a.touch_mode;
                 actions.fullscreen |= a.fullscreen;
                 actions.render_scale = actions.render_scale.or(a.render_scale);
             }
@@ -702,6 +744,8 @@ mod display_tests {
                 assert!(a.restart, "clicking restart should restart");
                 let capture = r.controls.buttons["capture"].center();
                 assert!(click(&mut r, w, capture).capture, "clicking capture should toggle it");
+                let touch = r.controls.buttons["touch"].center();
+                assert!(click(&mut r, w, touch).touch_mode, "clicking touch should switch modes");
                 let half = r.controls.buttons["half"].center();
                 let a = click(&mut r, w, half);
                 assert_eq!(a.render_scale, Some(0.5));
