@@ -10,7 +10,7 @@ done
 python3 -m http.server --bind 127.0.0.1 8000
 ```
 
-Open [localhost:8000](http://localhost:8000). Include all three videos, `pippin.svg` and `index.html` when deploying.
+Open [localhost:8000](http://localhost:8000). Deploy all three videos with `pippin.svg`, `index.html`, `robots.txt`, `sitemap.xml` and `vercel.json`. The redirects send visitors to https://getpippin.dev/ from www and /index.html. If you add another public page, include its canonical URL in the sitemap.
 
 Each loop starts with the launch command, then shows the four connection steps and the 16:9 desktop recording. The connection sequence is shortened to 1.8 seconds. The desktop plays at normal speed. The desktop files are 2560×1440 at 60 fps. The mobile MP4 is 1280×720 at 30 fps.
 

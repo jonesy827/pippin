@@ -4,7 +4,18 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>pippin: macOS High-Performance Screen Sharing on Linux</title>
-<meta name="description" content="A native Rust client that brings macOS High-Performance Screen Sharing to Linux. HEVC 4:4:4 video, system audio, GPU decoding, two-way clipboard.">
+<meta name="description" content="Connect from Linux to your Mac’s built-in High-Performance Screen Sharing server with pippin, a native Rust client. Nothing to install on your Mac.">
+<link rel="canonical" href="https://getpippin.dev/">
+<meta property="og:site_name" content="pippin">
+<meta property="og:url" content="https://getpippin.dev/">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "WebSite",
+  "name": "pippin",
+  "url": "https://getpippin.dev/"
+}
+</script>
 <link rel="icon" href="pippin.svg" type="image/svg+xml">
 <style>
   :root {
@@ -292,6 +303,7 @@
   <div class="demo">
     <div class="demo-terminal" aria-label="Connect from a Linux terminal"><span class="demo-prompt">$</span> <span class="demo-command">pippin my-mac.local -u alice</span></div>
     <video muted playsinline preload="auto" width="2560" height="1440" aria-label="pippin connecting to a Mac and showing its desktop on Linux. Connection shortened.">
+      <source src="hero-mobile.mp4" media="(max-width: 740px)" type="video/mp4">
       <source src="hero.webm" type="video/webm">
       <source src="hero.mp4" type="video/mp4">
     </video></div>
