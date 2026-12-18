@@ -55,6 +55,17 @@ nix profile install github:jonesy827/pippin
 nix develop
 ```
 
+### Flatpak
+A Flatpak manifest lives in `packaging/flatpak/`. It isn't on Flathub yet; build and install it from a checkout of this repository:
+
+```sh
+cd pippin/packaging/flatpak
+flatpak-builder --user --install --install-deps-from=flathub --force-clean build dev.getpippin.Pippin.yml
+flatpak run dev.getpippin.Pippin my-mac.local -u alice
+```
+
+The Flatpak includes audio and hardware decoding. Its permissions, and how it differs from a native install, are described in [packaging/flatpak/README.md](packaging/flatpak/README.md).
+
 ### Cargo (All Other Distros)
 Building from source requires **Rust 1.95 or newer** (use [rustup](https://rustup.rs) if your distro's package is older), along with `clang`, `pkg-config`, FFmpeg development headers, and ALSA:
 
@@ -91,6 +102,8 @@ Unless `--dialog` is passed, `pippin` checks for your password in the following 
 # Example using pass
 pass show mac | pippin my-mac.local -u alice --password-stdin
 ```
+
+The **🔍** button next to the host lists the Macs on your network with Screen Sharing turned on. Pick one to fill in its host name. The list comes from Avahi, which most desktops run; Macs on another network or behind a VPN won't show up, but you can still type their name or address.
 
 The connect dialog has two separate checkboxes, both off until you tick them:
 * **Remember host and user** fills in the last Mac you connected to the next time the dialog opens. They are stored in `~/.local/state/pippin/last-connection` (or under `$XDG_STATE_HOME`), never with the password.
@@ -174,6 +187,7 @@ cargo test
 * **Stream Dumps:** Set `PIPPIN_DUMP_HEVC=/tmp/mac.hevc` to record the decoder's input. `/tmp/mac.idx` then has one line per access unit: tile, offset, length and time in µs.
 * **Network Telemetry:** Pass `--stats-json FILE` to log per-second metrics (schema in `src/session/metrics.rs`).
 * **Live Control:** Set `PIPPIN_CONTROL_FIFO=/tmp/pippin.ctl` to adjust parameters on the fly (e.g., `echo 'render_scale 0.5' > /tmp/pippin.ctl`). Supported commands (`render_scale`, `after_loss`, `hold`, `recovery`, `ltr`, `fps`, `keyframe`, `restart`) are documented in `src/session/operating.rs`.
+* **Flatpak Packaging:** The manifest lives in `packaging/flatpak/`. After changing `Cargo.lock`, run `packaging/flatpak/cargo-sources.py` to regenerate `cargo-sources.json`, and add new releases to the metainfo file there.
 * **AUR Packaging:** AUR package definitions live in `packaging/aur/`. After tagging a release, bump `pkgver` in `packaging/aur/pippin/PKGBUILD`, then run `updpkgsums` and `makepkg --printsrcinfo > .SRCINFO` before pushing to the AUR.
 
 ## Support

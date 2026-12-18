@@ -2742,6 +2742,7 @@ dependencies = [
  "aes",
  "anyhow",
  "arboard",
+ "async-io",
  "bindgen 0.73.2",
  "bytemuck",
  "cbc",
@@ -2754,6 +2755,7 @@ dependencies = [
  "egui-wgpu",
  "egui-winit",
  "flate2",
+ "futures-util",
  "hmac",
  "image",
  "keyring",
@@ -2783,6 +2785,7 @@ dependencies = [
  "winit",
  "wl-clipboard-rs",
  "x11-dl",
+ "zbus",
 ]
 
 [[package]]

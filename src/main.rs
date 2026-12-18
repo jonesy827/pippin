@@ -11,6 +11,7 @@ mod credentials;
 mod errors;
 #[cfg(test)]
 mod interop_tests;
+mod mdns;
 mod proto;
 mod remember;
 mod rtp;
@@ -174,14 +175,22 @@ fn parse_size(s: &str) -> Result<(u32, u32), String> {
 }
 
 fn resolve_ipv4(host: &str, port: u16) -> Result<Ipv4Addr> {
-    (host, port)
-        .to_socket_addrs()
-        .with_context(|| format!("resolving {host}"))?
-        .find_map(|a| match a {
-            SocketAddr::V4(v4) => Some(*v4.ip()),
-            SocketAddr::V6(_) => None,
-        })
-        .with_context(|| format!("{host} has no IPv4 address"))
+    let system = (host, port).to_socket_addrs().with_context(|| format!("resolving {host}")).and_then(|mut addrs| {
+        addrs
+            .find_map(|a| match a {
+                SocketAddr::V4(v4) => Some(*v4.ip()),
+                SocketAddr::V6(_) => None,
+            })
+            .with_context(|| format!("{host} has no IPv4 address"))
+    });
+    match system {
+        // Without nss-mdns (e.g. in a Flatpak sandbox), ask Avahi directly.
+        Err(e) if mdns::is_local_name(host) => mdns::resolve_ipv4(host).map_err(|avahi| {
+            tracing::debug!("Avahi fallback for {host}: {avahi:#}");
+            e
+        }),
+        r => r,
+    }
 }
 
 fn main() -> std::process::ExitCode {
