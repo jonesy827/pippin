@@ -74,8 +74,17 @@
   .btn svg { width: 18px; height: 18px; }
 
   /* Hero */
-  .hero { padding-top: 88px; padding-bottom: 72px; display: grid; grid-template-columns: 1.15fr .85fr; gap: 56px; align-items: center; }
-  @media (max-width: 860px) { .hero { grid-template-columns: 1fr; padding-top: 56px; } .hero-art { order: -1; max-width: 300px; } }
+  .hero { max-width: 1480px; display: grid; align-items: center; padding-block: 16px 48px; grid-template-columns: minmax(0,1fr) auto; gap: 12px; }
+  .hero h1 { font-size: clamp(30px, 4vw, 46px); margin: 0; }
+  .hero .eyebrow { margin-bottom: 8px; }
+  .hero .cta { align-self: end; }
+  .hero .demo, .hero-details { grid-column: 1 / -1; }
+  .hero-details .lede { max-width: 56ch; margin-bottom: 20px; }
+  .hero-details .noinstall { margin: 0; }
+  @media (max-width: 740px) {
+    .hero { grid-template-columns: 1fr; padding-block: 12px 36px; gap: 12px; }
+    .hero .demo { grid-row: 2; }
+  }
   .hero > * { min-width: 0; }
   .eyebrow { font-size: 13px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--leaf); margin: 0 0 14px; }
   @media (prefers-color-scheme: dark) { .eyebrow { color: var(--apple); } }
@@ -93,8 +102,6 @@
   .btn.ghost { border-color: var(--line); color: var(--ink); }
   .btn.ghost:hover { background: color-mix(in srgb, var(--apple) 10%, transparent); }
 
-  .hero-art { position: relative; justify-self: center; width: 100%; }
-  .hero-art img { width: 100%; height: auto; filter: drop-shadow(0 24px 40px rgba(43,52,64,.25)); }
 
   .term {
     margin-top: 28px; background: var(--code-bg); color: var(--code-ink);
@@ -102,6 +109,40 @@
     max-width: 34em; overflow-x: auto; white-space: nowrap;
   }
   .term .p { color: var(--apple); user-select: none; }
+
+  .noinstall { list-style: none; padding: 0; margin: -12px 0 30px; display: flex; flex-wrap: wrap; gap: 8px 10px; }
+  .noinstall li {
+    display: inline-flex; align-items: center; gap: 7px; font-size: 14.5px; font-weight: 600;
+    padding: 6px 12px 6px 9px; border-radius: 99px;
+    background: color-mix(in srgb, var(--apple) 16%, transparent); color: var(--leaf);
+  }
+  @media (prefers-color-scheme: dark) { .noinstall li { color: var(--apple); } }
+  .noinstall svg { width: 16px; height: 16px; flex: none; }
+
+  /* Demo video */
+  .demo { position: relative; display: grid; place-items: center; justify-self: center; width: min(100%, var(--demo-fit, 100%)); aspect-ratio: 1876 / 1074; }
+  .demo :is(video, img) { position: absolute; inset: 0; display: block; width: 100%; height: 100%; opacity: 0; filter: drop-shadow(0 14px 24px rgba(43,52,64,.18)); }
+  .demo.is-playing :is(video, img) { opacity: 1; }
+  .demo-terminal {
+    position: absolute; inset: 0; z-index: 1; margin: 0;
+    padding: clamp(14px, 3vw, 32px); border: 1px solid var(--line);
+    border-radius: var(--radius); background: var(--code-bg); color: var(--code-ink);
+    font: clamp(12px, 2.6vw, 24px)/1.6 var(--mono);
+    box-shadow: 0 14px 40px rgba(43,52,64,.18);
+
+  }
+  .demo.is-starting .demo-terminal { animation: window-open 550ms cubic-bezier(.2, 1, .3, 1) both; }
+  .demo.is-waiting .demo-terminal, .demo.is-playing .demo-terminal { visibility: hidden; }
+  .demo-prompt { color: var(--apple); }
+  .demo-command { display: inline-block; vertical-align: bottom; clip-path: inset(0); }
+  .demo.is-starting .demo-command { animation: type-command 850ms steps(28, end) 500ms both; }
+  @keyframes type-command { from { clip-path: inset(0 100% 0 0); } }
+  @keyframes window-open { from { opacity: 0; transform: scale(.85); } }
+  @media (prefers-reduced-motion: reduce) {
+    .demo.is-starting .demo-terminal, .demo.is-starting .demo-command { animation: none; }
+  }
+  #demo { scroll-margin-top: 76px; }
+  [hidden] { display: none !important; }
 
   /* Sections */
   section { padding: 72px 0; border-top: 1px solid var(--line); }
@@ -118,7 +159,7 @@
   .icon { width: 36px; height: 36px; border-radius: 9px; display: grid; place-items: center; background: var(--slate); color: var(--apple); }
   .icon svg { width: 20px; height: 20px; }
 
-  .steps { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 28px; counter-reset: step; }
+  .steps { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); gap: 28px; counter-reset: step; }
   .step { position: relative; padding-left: 52px; }
   .step::before {
     counter-increment: step; content: counter(step);
@@ -172,39 +213,88 @@
   footer { padding: 48px 0 64px; border-top: 1px solid var(--line); color: var(--muted); font-size: 14.5px; }
   footer .wrap { display: flex; flex-wrap: wrap; gap: 16px 32px; justify-content: space-between; }
   footer p { margin: 0; max-width: 44em; }
+
+  :root {
+    color-scheme: dark;
+    --paper: #101511;
+    --ink: #e8efe4;
+    --screen: #1a241b;
+    --line: #344336;
+    --muted: #a5b4a5;
+    --apple: #b8e78f;
+    --leaf: #b8e78f;
+    --code-bg: #0c130e;
+  }
+  body { background: radial-gradient(ellipse max(75vw, 480px) 900px at 50% 380px, #203224 0%, var(--paper) 100%) no-repeat var(--paper); }
+  .terminal-masthead { position: static; background: transparent; border: 0; backdrop-filter: none; }
+  .wrap { --gutter: 24px; padding-inline: var(--gutter); }
+  /* The header and buttons share the video's edges. 1876px is the video's own width. */
+  .terminal-masthead .wrap, .hero { max-width: calc(clamp(700px, var(--demo-fit, 1292px), 1876px) + 2 * var(--gutter)); }
+  .terminal-masthead .wrap { min-height: 64px; height: auto; gap: 16px; padding-block: 8px; }
+  .terminal-masthead h1 { font: 500 clamp(13px, 1vw + 2px, 21px)/1.4 var(--mono); letter-spacing: normal; color: var(--ink); margin: 0; }
+  .terminal-masthead .tagline { margin: 2px 0 0; font-size: clamp(14px, .85vw, 17px); line-height: 1.4; color: var(--muted); }
+  .terminal-masthead .brand { border-right: 1px solid var(--line); padding-right: 16px; white-space: nowrap; }
+  .hero { grid-template-columns: minmax(0, 1fr); padding-block: 8px 36px; gap: 16px; }
+  .hero .demo { grid-area: 1 / 1; justify-self: start; }
+  .demo-terminal { overflow: hidden; white-space: nowrap; font-size: min(clamp(12px, 2.6vw, 24px), var(--demo-fit, 100vw) * .045); padding-block-start: clamp(28px, 5vw, 65px); box-shadow: inset 0 3px #b8e78f, 0 20px 55px #0008; }
+  .demo :is(video, img) { border-radius: var(--radius); filter: drop-shadow(0 18px 28px #0009); }
+  .terminal-footer { position: relative; z-index: 1; display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+  .btn.primary, .tabs button[aria-selected="true"] { background: var(--apple); border-color: var(--apple); color: #132015; }
+  .pill { white-space: nowrap; }
+  pre { border: 1px solid var(--line); }
+  .two > * { min-width: 0; }
+  h2, :not(pre) > code { overflow-wrap: anywhere; }
+  @media (max-height: 620px) and (min-width: 641px) {
+    .terminal-masthead h1 { font-size: 13px; }
+    .terminal-masthead .tagline { font-size: 14px; }
+  }
+  .pill.cpu { color: #e3b866; }
+  @media (min-width: 1600px) { section > .wrap, footer > .wrap { max-width: 1228px; } .features { grid-template-columns: repeat(3, 1fr); } }
+  @media (max-width: 640px) {
+    .wrap { --gutter: 20px; }
+    .terminal-masthead .wrap { flex-direction: column; align-items: flex-start; gap: 10px; padding-block: 16px 14px; }
+    .terminal-masthead .brand { border: 0; padding: 0; }
+    .terminal-masthead h1 { font-size: 15px; text-wrap: balance; }
+    .terminal-masthead .tagline { margin-top: 6px; text-wrap: balance; }
+    .terminal-footer .cta { flex: 1; }
+    .terminal-footer .btn { flex: 1; justify-content: center; }
+    section { padding-block: 56px; }
+    h2 { font-size: 28px; text-wrap: balance; }
+  }
+  /* Phones held sideways: the buttons go beside the video. */
+  @media (max-height: 500px) and (min-width: 560px) {
+    .terminal-masthead .wrap, .hero { max-width: calc(max(700px, var(--demo-fit, 546px) + 154px) + 2 * var(--gutter)); }
+    .hero { grid-template-columns: minmax(0, var(--demo-fit, 1fr)) auto; justify-content: start; gap: 24px; padding-bottom: 16px; }
+    .terminal-footer .cta { flex-direction: column; }
+    .terminal-footer .btn { justify-content: center; }
+  }
 </style>
 </head>
 <body>
 
-<nav>
+<nav class="terminal-masthead">
   <div class="wrap">
     <a class="brand" href="#"><img src="pippin.svg" alt="">pippin</a>
-    <div class="links">
-      <a href="#features">Features</a>
-      <a href="#install">Install</a>
-      <a href="#performance">Performance</a>
-      <a class="gh" href="https://github.com/jonesy827/pippin">GitHub</a>
-      <a class="kofi" href="https://ko-fi.com/jonesy827">Support</a>
+    <div>
+      <h1>macOS High Performance Screen Sharing, now on Linux — built in Rust</h1>
+      <p class="tagline">No extra software required on your Mac. Utilizes macOS built-in Screen Sharing.</p>
     </div>
   </div>
 </nav>
 
-<header class="wrap hero">
-  <div>
-    <p class="eyebrow">Native Rust · Open source · AGPL-3.0</p>
-    <h1>Your Mac's fastest screen sharing, now on Linux.</h1>
-    <p class="lede">
-      <strong>pippin</strong> brings macOS High-Performance Screen Sharing to Linux.
-      Low-latency, color-accurate sessions straight to your Mac's built-in Screen Sharing
-      server, with nothing extra to install on macOS.
-    </p>
+<header class="wrap hero" id="demo">
+  <div class="demo">
+    <div class="demo-terminal" aria-label="Connect from a Linux terminal"><span class="demo-prompt">$</span> <span class="demo-command">pippin my-mac.local -u alice</span></div>
+    <video muted playsinline preload="auto" width="1876" height="1074" aria-label="pippin showing a Mac desktop in a window on Linux">
+      <source src="hero.webm" type="video/webm">
+      <source src="hero.mp4" type="video/mp4">
+    </video></div>
+  <div class="terminal-footer">
     <div class="cta">
       <a class="btn primary" href="#install">Get pippin</a>
-      <a class="btn ghost" href="https://github.com/jonesy827/pippin">View on GitHub →</a>
+      <a class="btn ghost" href="https://github.com/jonesy827/pippin">GitHub</a>
     </div>
-    <div class="term"><span class="p">$ </span>pippin my-mac.local -u alice</div>
   </div>
-  <div class="hero-art"><img src="pippin.svg" alt="The pippin icon: a display showing a green apple"></div>
 </header>
 
 <section id="features">
@@ -248,8 +338,8 @@
 
 <section id="start">
   <div class="wrap">
-    <h2>Connect in two steps</h2>
-    <p class="sub">No third-party software on the Mac. pippin talks to the Screen Sharing server macOS already ships.</p>
+    <h2>Nothing to install on your Mac</h2>
+    <p class="sub">pippin talks to the Screen Sharing server that ships with macOS. No app or background agent on the Mac: flip one switch, then connect from Linux.</p>
     <div class="steps">
       <div class="step">
         <h3>Turn on Screen Sharing</h3>
@@ -367,6 +457,94 @@ cargo install --locked --git https://github.com/jonesy827/pippin</pre>
 </footer>
 
 <script>
+  const demo = document.querySelector('.hero .demo');
+  const video = demo.querySelector('video');
+  // Safari may accept the transparent WebM but fail to play it.
+  const isApple = navigator.vendor.startsWith('Apple');
+  const mp4 = matchMedia('(max-width: 740px)').matches ? 'hero-mobile.mp4' : 'hero.mp4';
+  if (isApple) video.src = mp4;
+  video.muted = true;
+  video.load();
+  const motion = matchMedia('(prefers-reduced-motion: reduce)');
+
+  const sideways = matchMedia('(max-height: 500px) and (min-width: 560px)');
+  const touch = matchMedia('(pointer: coarse)');
+  let fittedWidth;
+
+  // Size the video so it and the buttons below it fit in the window.
+  function fitDemo() {
+    const top = demo.getBoundingClientRect().top + window.scrollY;
+    const below = sideways.matches ? 16 : document.querySelector('.terminal-footer').offsetHeight + 40;
+    const height = Math.max(140, window.innerHeight - top - below);
+    document.documentElement.style.setProperty('--demo-fit', `${height * 1876 / 1074}px`);
+    fittedWidth = window.innerWidth;
+  }
+
+  new ResizeObserver(fitDemo).observe(document.querySelector('nav'));
+  window.addEventListener('resize', () => {
+    // On phones, the toolbar hiding while scrolling changes only the height.
+    if (!touch.matches || window.innerWidth !== fittedWidth) fitDemo();
+  });
+  fitDemo();
+
+  // Autoplay is blocked, such as by iOS Low Power Mode. Safari can play a
+  // silent MP4 as an image, which that doesn't block. A tap works everywhere.
+  let image;
+  let stallTimer;
+  function playBlocked() {
+    clearTimeout(stallTimer);
+    if (image || demo.classList.contains('is-playing')) return;
+    document.addEventListener('click', () => { if (video.isConnected) video.play().catch(() => {}); }, { once: true });
+    if (!isApple) return;
+    image = new Image();
+    image.alt = video.getAttribute('aria-label');
+    image.onload = () => {
+      if (demo.classList.contains('is-playing')) return;
+      video.pause();
+      video.replaceWith(image);
+      demo.classList.add('is-playing');
+    };
+    image.onerror = () => { image = null; };
+    // A separate URL, so the image isn't given the video's partly cached file.
+    image.src = `${mp4}?image`;
+  }
+
+  function startVideo() {
+    clearTimeout(stallTimer);
+    stallTimer = setTimeout(playBlocked, 5000);
+    video.play().catch(error => {
+      // A load that interrupts play() isn't a refusal, so try again.
+      if (error.name === 'AbortError') setTimeout(() => video.play().catch(playBlocked), 250);
+      else playBlocked();
+    });
+  }
+
+  let startTimer;
+  function playDemo() {
+    if (!video.isConnected) return;
+    clearTimeout(startTimer);
+    video.pause();
+    demo.classList.remove('is-playing', 'is-starting');
+    if (video.readyState) video.currentTime = 0;
+    // Leave the space empty for a moment, so the window is seen opening.
+    demo.classList.add('is-waiting');
+    startTimer = setTimeout(() => requestAnimationFrame(() => {
+      demo.classList.replace('is-waiting', 'is-starting');
+      startTimer = setTimeout(startVideo, motion.matches ? 0 : 1550);
+    }), motion.matches ? 0 : 500);
+  }
+
+  // The terminal stays up until the video is really playing.
+  video.addEventListener('playing', () => {
+    clearTimeout(stallTimer);
+    demo.classList.add('is-playing');
+  });
+  // Safari can restore the page with the video stopped.
+  window.addEventListener('pageshow', event => { if (event.persisted) playDemo(); });
+  video.addEventListener('ended', playDemo);
+  playDemo();
+
+
   document.querySelectorAll('.tabs button').forEach(btn => {
     btn.addEventListener('click', () => {
       document.querySelectorAll('.tabs button').forEach(b => b.setAttribute('aria-selected', b === btn));
