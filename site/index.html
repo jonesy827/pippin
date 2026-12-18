@@ -120,8 +120,8 @@
   .noinstall svg { width: 16px; height: 16px; flex: none; }
 
   /* Demo video */
-  .demo { position: relative; display: grid; place-items: center; justify-self: center; width: min(100%, var(--demo-fit, 100%)); aspect-ratio: 1876 / 1074; }
-  .demo :is(video, img) { position: absolute; inset: 0; display: block; width: 100%; height: 100%; opacity: 0; filter: drop-shadow(0 14px 24px rgba(43,52,64,.18)); }
+  .demo { position: relative; display: grid; place-items: center; justify-self: center; width: min(100%, var(--demo-fit, 100%)); aspect-ratio: 2560 / 1440; }
+  .demo :is(video, img) { position: absolute; inset: 0; display: block; width: 100%; height: 100%; opacity: 0; }
   .demo.is-playing :is(video, img) { opacity: 1; }
   .demo-terminal {
     position: absolute; inset: 0; z-index: 1; margin: 0;
@@ -228,8 +228,8 @@
   body { background: radial-gradient(ellipse max(75vw, 480px) 900px at 50% 380px, #203224 0%, var(--paper) 100%) no-repeat var(--paper); }
   .terminal-masthead { position: static; background: transparent; border: 0; backdrop-filter: none; }
   .wrap { --gutter: 24px; padding-inline: var(--gutter); }
-  /* The header and buttons share the video's edges. 1876px is the video's own width. */
-  .terminal-masthead .wrap, .hero { max-width: calc(clamp(700px, var(--demo-fit, 1292px), 1876px) + 2 * var(--gutter)); }
+  /* The header and buttons share the video's edges. 2560px is the video's own width. */
+  .terminal-masthead .wrap, .hero { max-width: calc(clamp(700px, var(--demo-fit, 1292px), 2560px) + 2 * var(--gutter)); }
   .terminal-masthead .wrap { min-height: 64px; height: auto; gap: 16px; padding-block: 8px; }
   .terminal-masthead h1 { font: 650 clamp(17px, 1.5vw, 24px)/1.25 var(--sans); letter-spacing: -.022em; margin: 0; text-wrap: balance; }
   .terminal-masthead .tagline { margin: 2px 0 0; font-size: clamp(14px, .85vw, 17px); line-height: 1.4; color: var(--muted); }
@@ -237,7 +237,7 @@
   .hero { grid-template-columns: minmax(0, 1fr); padding-block: 8px 36px; gap: 16px; }
   .hero .demo { grid-area: 1 / 1; justify-self: start; }
   .demo-terminal { overflow: hidden; white-space: nowrap; font-size: min(clamp(12px, 2.6vw, 24px), var(--demo-fit, 100vw) * .045); padding-block-start: clamp(28px, 5vw, 65px); box-shadow: inset 0 3px #b8e78f, 0 20px 55px #0008; }
-  .demo :is(video, img) { border-radius: var(--radius); filter: drop-shadow(0 18px 28px #0009); }
+  .demo :is(video, img) { border-radius: var(--radius); box-shadow: 0 18px 28px #0009; }
   .terminal-footer { position: relative; z-index: 1; display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
   .connect-command { font: 500 clamp(15px, 1.18vw, 20px)/1.5 var(--mono); }
   .connect-command::before { content: "$ "; color: var(--apple); }
@@ -291,7 +291,7 @@
 <header class="wrap hero" id="demo">
   <div class="demo">
     <div class="demo-terminal" aria-label="Connect from a Linux terminal"><span class="demo-prompt">$</span> <span class="demo-command">pippin my-mac.local -u alice</span></div>
-    <video muted playsinline preload="auto" width="1876" height="1074" aria-label="pippin showing a Mac desktop in a window on Linux">
+    <video loop muted playsinline preload="auto" width="2560" height="1440" aria-label="pippin showing a Mac desktop in a window on Linux">
       <source src="hero.webm" type="video/webm">
       <source src="hero.mp4" type="video/mp4">
     </video></div>
@@ -483,7 +483,7 @@ cargo install --locked --git https://github.com/jonesy827/pippin</pre>
     const top = demo.getBoundingClientRect().top + window.scrollY;
     const below = sideways.matches ? 16 : document.querySelector('.terminal-footer').offsetHeight + 40;
     const height = Math.max(140, window.innerHeight - top - below);
-    document.documentElement.style.setProperty('--demo-fit', `${height * 1876 / 1074}px`);
+    document.documentElement.style.setProperty('--demo-fit', `${height * 2560 / 1440}px`);
     fittedWidth = window.innerWidth;
   }
 
@@ -548,7 +548,6 @@ cargo install --locked --git https://github.com/jonesy827/pippin</pre>
   });
   // Safari can restore the page with the video stopped.
   window.addEventListener('pageshow', event => { if (event.persisted) playDemo(); });
-  video.addEventListener('ended', playDemo);
   playDemo();
 
 
