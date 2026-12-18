@@ -12,6 +12,6 @@ python3 -m http.server --bind 127.0.0.1 8000
 
 Open [localhost:8000](http://localhost:8000). Include all three videos, `pippin.svg` and `index.html` when deploying.
 
-The 16:9 recording loops after the initial command animation. The desktop files are 2560×1440 at 60 fps. The mobile MP4 is 1280×720 at 30 fps.
+Each loop starts with the launch command, then shows the four connection steps and the 16:9 desktop recording. The connection sequence is shortened to 1.8 seconds. The desktop plays at normal speed. The desktop files are 2560×1440 at 60 fps. The mobile MP4 is 1280×720 at 30 fps.
 
 The Firefox tab shows [Spinning Earth with clouds, atmosphere, and night lights](https://svs.gsfc.nasa.gov/5570/) from NASA’s Scientific Visualization Studio. Visualization by Kel Elkins (USRA), science by William Putman (NASA/GSFC). Blue Marble data courtesy of Reto Stockli (NASA/GSFC).

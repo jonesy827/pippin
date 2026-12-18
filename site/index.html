@@ -131,11 +131,11 @@
     box-shadow: 0 14px 40px rgba(43,52,64,.18);
 
   }
-  .demo.is-starting .demo-terminal { animation: window-open 550ms cubic-bezier(.2, 1, .3, 1) both; }
+  .demo.is-starting .demo-terminal { animation: window-open 350ms cubic-bezier(.2, 1, .3, 1) both; }
   .demo.is-waiting .demo-terminal, .demo.is-playing .demo-terminal { visibility: hidden; }
   .demo-prompt { color: var(--apple); }
   .demo-command { display: inline-block; vertical-align: bottom; clip-path: inset(0); }
-  .demo.is-starting .demo-command { animation: type-command 850ms steps(28, end) 500ms both; }
+  .demo.is-starting .demo-command { animation: type-command 750ms steps(28, end) 250ms both; }
   @keyframes type-command { from { clip-path: inset(0 100% 0 0); } }
   @keyframes window-open { from { opacity: 0; transform: scale(.85); } }
   @media (prefers-reduced-motion: reduce) {
@@ -291,7 +291,7 @@
 <header class="wrap hero" id="demo">
   <div class="demo">
     <div class="demo-terminal" aria-label="Connect from a Linux terminal"><span class="demo-prompt">$</span> <span class="demo-command">pippin my-mac.local -u alice</span></div>
-    <video loop muted playsinline preload="auto" width="2560" height="1440" aria-label="pippin showing a Mac desktop in a window on Linux">
+    <video muted playsinline preload="auto" width="2560" height="1440" aria-label="pippin connecting to a Mac and showing its desktop on Linux. Connection shortened.">
       <source src="hero.webm" type="video/webm">
       <source src="hero.mp4" type="video/mp4">
     </video></div>
@@ -501,7 +501,7 @@ cargo install --locked --git https://github.com/jonesy827/pippin</pre>
   function playBlocked() {
     clearTimeout(stallTimer);
     if (image || demo.classList.contains('is-playing')) return;
-    document.addEventListener('click', () => { if (video.isConnected) video.play().catch(() => {}); }, { once: true });
+    document.addEventListener('click', retryOnClick, { once: true });
     if (!isApple) return;
     image = new Image();
     image.alt = video.getAttribute('aria-label');
@@ -510,10 +510,18 @@ cargo install --locked --git https://github.com/jonesy827/pippin</pre>
       video.pause();
       video.replaceWith(image);
       demo.classList.add('is-playing');
+      // Safari's MP4 image fallback has no ended event.
+      if (Number.isFinite(video.duration) && video.duration > 0) {
+        startTimer = setTimeout(playDemo, video.duration * 1000);
+      }
     };
     image.onerror = () => { image = null; };
     // A separate URL, so the image isn't given the video's partly cached file.
     image.src = `${mp4}?image`;
+  }
+
+  function retryOnClick() {
+    if (video.isConnected) video.play().catch(() => {});
   }
 
   function startVideo() {
@@ -528,7 +536,13 @@ cargo install --locked --git https://github.com/jonesy827/pippin</pre>
 
   let startTimer;
   function playDemo() {
-    if (!video.isConnected) return;
+    document.removeEventListener('click', retryOnClick);
+    if (image) {
+      image.onload = image.onerror = null;
+      image.replaceWith(video);
+      image = null;
+    }
+    clearTimeout(stallTimer);
     clearTimeout(startTimer);
     video.pause();
     demo.classList.remove('is-playing', 'is-starting');
@@ -537,8 +551,8 @@ cargo install --locked --git https://github.com/jonesy827/pippin</pre>
     demo.classList.add('is-waiting');
     startTimer = setTimeout(() => requestAnimationFrame(() => {
       demo.classList.replace('is-waiting', 'is-starting');
-      startTimer = setTimeout(startVideo, motion.matches ? 0 : 1550);
-    }), motion.matches ? 0 : 500);
+      startTimer = setTimeout(startVideo, motion.matches ? 1000 : 1350);
+    }), motion.matches ? 0 : 100);
   }
 
   // The terminal stays up until the video is really playing.
@@ -548,6 +562,7 @@ cargo install --locked --git https://github.com/jonesy827/pippin</pre>
   });
   // Safari can restore the page with the video stopped.
   window.addEventListener('pageshow', event => { if (event.persisted) playDemo(); });
+  video.addEventListener('ended', playDemo);
   playDemo();
 
 
