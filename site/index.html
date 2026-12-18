@@ -231,7 +231,7 @@
   /* The header and buttons share the video's edges. 1876px is the video's own width. */
   .terminal-masthead .wrap, .hero { max-width: calc(clamp(700px, var(--demo-fit, 1292px), 1876px) + 2 * var(--gutter)); }
   .terminal-masthead .wrap { min-height: 64px; height: auto; gap: 16px; padding-block: 8px; }
-  .terminal-masthead h1 { font: 500 clamp(13px, 1vw + 2px, 21px)/1.4 var(--mono); letter-spacing: normal; color: var(--ink); margin: 0; }
+  .terminal-masthead h1 { font: 650 clamp(17px, 1.5vw, 24px)/1.25 var(--sans); letter-spacing: -.022em; margin: 0; text-wrap: balance; }
   .terminal-masthead .tagline { margin: 2px 0 0; font-size: clamp(14px, .85vw, 17px); line-height: 1.4; color: var(--muted); }
   .terminal-masthead .brand { border-right: 1px solid var(--line); padding-right: 16px; white-space: nowrap; }
   .hero { grid-template-columns: minmax(0, 1fr); padding-block: 8px 36px; gap: 16px; }
@@ -239,6 +239,13 @@
   .demo-terminal { overflow: hidden; white-space: nowrap; font-size: min(clamp(12px, 2.6vw, 24px), var(--demo-fit, 100vw) * .045); padding-block-start: clamp(28px, 5vw, 65px); box-shadow: inset 0 3px #b8e78f, 0 20px 55px #0008; }
   .demo :is(video, img) { border-radius: var(--radius); filter: drop-shadow(0 18px 28px #0009); }
   .terminal-footer { position: relative; z-index: 1; display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+  .connect-command { font: 500 clamp(15px, 1.18vw, 20px)/1.5 var(--mono); }
+  .connect-command::before { content: "$ "; color: var(--apple); }
+  @media (max-width: 700px), (max-height: 500px) {
+    .connect-command { display: none; }
+    .terminal-footer .cta { flex: 1; }
+    .terminal-footer .btn { flex: 1; justify-content: center; }
+  }
   .btn.primary, .tabs button[aria-selected="true"] { background: var(--apple); border-color: var(--apple); color: #132015; }
   .pill { white-space: nowrap; }
   pre { border: 1px solid var(--line); }
@@ -254,16 +261,15 @@
     .wrap { --gutter: 20px; }
     .terminal-masthead .wrap { flex-direction: column; align-items: flex-start; gap: 10px; padding-block: 16px 14px; }
     .terminal-masthead .brand { border: 0; padding: 0; }
-    .terminal-masthead h1 { font-size: 15px; text-wrap: balance; }
+    .terminal-masthead h1 { font-size: clamp(18px, 5.6vw, 21px); }
     .terminal-masthead .tagline { margin-top: 6px; text-wrap: balance; }
-    .terminal-footer .cta { flex: 1; }
-    .terminal-footer .btn { flex: 1; justify-content: center; }
+    .terminal-footer .btn { padding-inline: 8px; }
     section { padding-block: 56px; }
     h2 { font-size: 28px; text-wrap: balance; }
   }
   /* Phones held sideways: the buttons go beside the video. */
   @media (max-height: 500px) and (min-width: 560px) {
-    .terminal-masthead .wrap, .hero { max-width: calc(max(700px, var(--demo-fit, 546px) + 154px) + 2 * var(--gutter)); }
+    .terminal-masthead .wrap, .hero { max-width: calc(max(700px, var(--demo-fit, 546px) + 178px) + 2 * var(--gutter)); }
     .hero { grid-template-columns: minmax(0, var(--demo-fit, 1fr)) auto; justify-content: start; gap: 24px; padding-bottom: 16px; }
     .terminal-footer .cta { flex-direction: column; }
     .terminal-footer .btn { justify-content: center; }
@@ -276,8 +282,8 @@
   <div class="wrap">
     <a class="brand" href="#"><img src="pippin.svg" alt="">pippin</a>
     <div>
-      <h1>macOS High Performance Screen Sharing, now on Linux — built in Rust</h1>
-      <p class="tagline">No extra software required on your Mac. Utilizes macOS built-in Screen Sharing.</p>
+      <h1>macOS High-Performance Screen Sharing on Linux</h1>
+      <p class="tagline">A native Rust client for your Mac’s built-in Screen Sharing server. Nothing to install on your Mac.</p>
     </div>
   </div>
 </nav>
@@ -290,8 +296,9 @@
       <source src="hero.mp4" type="video/mp4">
     </video></div>
   <div class="terminal-footer">
+    <samp class="connect-command">pippin my-mac.local -u alice</samp>
     <div class="cta">
-      <a class="btn primary" href="#install">Get pippin</a>
+      <a class="btn primary" href="#install">Install pippin</a>
       <a class="btn ghost" href="https://github.com/jonesy827/pippin">GitHub</a>
     </div>
   </div>
