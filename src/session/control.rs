@@ -107,6 +107,7 @@ impl ControlReader {
                         clipboard::Content::Image { tiff, data } => {
                             tracing::debug!("remote clipboard: {} image, {} bytes", if *tiff { "tiff" } else { "png" }, data.len())
                         }
+                        clipboard::Content::File(url) => tracing::debug!("remote clipboard: file {url}"),
                     }
                     let _ = self.clipboard_out.send(content);
                 }

@@ -74,8 +74,8 @@ fn record_layer_matches_reference() {
     let keys = RecordKeys::unwrap(&hex(BLOB1103), &auth).unwrap();
     assert_eq!(keys.key, std::array::from_fn::<u8, 16, _>(|i| 100 + i as u8));
     let mut sealer = RecordSealer::new(&keys);
-    assert_eq!(sealer.seal(&hex("0400000100000061")), hex(REC0));
-    assert_eq!(sealer.seal(&[b'x'; 40]), hex(REC1));
+    assert_eq!(sealer.seal(&hex("0400000100000061")).unwrap(), hex(REC0));
+    assert_eq!(sealer.seal(&[b'x'; 40]).unwrap(), hex(REC1));
 
     let mut opener = RecordOpener::new(&keys);
     let mut wire = Cursor::new([hex(REC0), hex(REC1)].concat());
