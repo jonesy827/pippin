@@ -216,6 +216,13 @@ impl ControlReader {
             self.control.reoffer();
             let _ = self.feedback.send(Feedback::Keyframe(None, KeyframeCause::Reoffer));
         }
-        self.shared.set_canvas(l.backing.0 as u32, l.backing.1 as u32);
+        // A Mac with several displays streams only one of them, but the
+        // layout's size is all of them side by side (two 4K displays: 7680
+        // wide, for a 3840-wide video). So only a Mac with one display sets
+        // the canvas here. With several, the canvas keeps the size from the
+        // media answer, which is the size of the display being streamed.
+        if l.displays.len() <= 1 {
+            self.shared.set_canvas(l.backing.0 as u32, l.backing.1 as u32);
+        }
     }
 }
