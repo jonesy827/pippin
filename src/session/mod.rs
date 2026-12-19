@@ -37,7 +37,7 @@ use crate::proto::auth::AuthError;
 use crate::proto::handshake::{self, ConnectParams, SessionMode};
 use crate::proto::messages::{self, DisplayRequest};
 use crate::proto::offers::{MediaOffer, OfferOptions};
-use crate::proto::record::RecordSealer;
+use crate::proto::record::{MAX_MESSAGE, RecordSealer};
 use crate::rtp::stats::ReceiverStats;
 use crate::video::decoder::{DecoderKind, Picture};
 
@@ -188,9 +188,47 @@ pub struct Control {
 impl Control {
     pub fn send(&self, msg: &[u8]) {
         let mut w = self.writer.lock();
-        let rec = w.1.seal(msg);
+        let rec = match w.1.seal(msg) {
+            Ok(rec) => rec,
+            Err(e) => {
+                // Nothing was sealed, so the sequence counter did not move and
+                // the stream stays in sync. Dropping is the only safe option:
+                // a truncated record would desync the CBC.
+                tracing::warn!("control message dropped: {e}");
+                return;
+            }
+        };
         if let Err(e) = w.0.write_all(&rec) {
             tracing::debug!("control send failed: {e}");
+        }
+    }
+
+    /// Sends one message as as many records as it needs.
+    ///
+    /// A record carries at most [`MAX_MESSAGE`] bytes, but a pasteboard is one
+    /// logical message however large it is: the host stitches the records back
+    /// together using the length in the `0x1f` header (the same way this client
+    /// reassembles the host's own multi-record pasteboards). Every record keeps
+    /// the writer lock, so their sequence numbers stay in wire order.
+    ///
+    /// The message must be non-empty and no larger than the caller's cap.
+    pub fn send_chunked(&self, msg: &[u8]) {
+        let mut w = self.writer.lock();
+        let mut chunks = msg.chunks(MAX_MESSAGE).peekable();
+        if chunks.peek().is_none() {
+            return;
+        }
+        for chunk in chunks {
+            let Ok(rec) = w.1.seal(chunk) else {
+                // `chunks` never yields more than MAX_MESSAGE, so this is
+                // unreachable; stopping keeps the rest of the stream intact.
+                tracing::warn!("control chunk dropped: chunk exceeds one record");
+                return;
+            };
+            if let Err(e) = w.0.write_all(&rec) {
+                tracing::debug!("control send failed: {e}");
+                return;
+            }
         }
     }
 
