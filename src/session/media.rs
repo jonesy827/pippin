@@ -512,14 +512,20 @@ struct AudioRx {
     srtp: SrtpReceiver,
     decoder: crate::audio::aac::Decoder,
     player: Player,
-    last_seq: Option<u16>,
+    /// Highest sequence seen per SSRC. RTP sequence numbers are per-SSRC, and
+    /// the host restarts audio on a *new* SSRC (with its own sequence space)
+    /// on a media re-offer — which happens on every resize. A single global
+    /// counter would treat that new SSRC as "late" (gap > 0x8000) and drop it
+    /// until another re-offer happened to realign, leaving the session silent
+    /// for a long time after a resize while the Mac was still playing sound.
+    last_seq: HashMap<u32, u16>,
     failures: u64,
 }
 
 impl AudioRx {
     fn new(player: Player, key: &[u8; SRTP_BLOB_LEN]) -> anyhow::Result<Self> {
         let decoder = crate::audio::aac::Decoder::new()?;
-        Ok(Self { srtp: SrtpReceiver::new(key), decoder, player, last_seq: None, failures: 0 })
+        Ok(Self { srtp: SrtpReceiver::new(key), decoder, player, last_seq: HashMap::new(), failures: 0 })
     }
 
     /// Handles one packet; true when it decoded to sound (not silence).
@@ -528,10 +534,10 @@ impl AudioRx {
         if rtp.pt != AUDIO_PT {
             return false;
         }
-        if let Some(last) = self.last_seq {
+        if let Some(&last) = self.last_seq.get(&rtp.ssrc) {
             let gap = rtp.seq.wrapping_sub(last);
             if gap == 0 || gap > 0x8000 {
-                // Duplicate or late: already played past it.
+                // Duplicate or late on this SSRC: already played past it.
                 return false;
             }
             for _ in 1..gap.min(MAX_CONCEAL + 1) {
@@ -540,7 +546,7 @@ impl AudioRx {
                 }
             }
         }
-        self.last_seq = Some(rtp.seq);
+        self.last_seq.insert(rtp.ssrc, rtp.seq);
         match self.decoder.decode(&rtp.payload) {
             Ok(pcm) => {
                 let sound = pcm.iter().any(|&s| s != 0);
