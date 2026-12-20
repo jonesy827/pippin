@@ -93,6 +93,9 @@ pub struct Config {
     pub control_fifo: Option<PathBuf>,
     /// Plays the Mac's sound; `None` asks the host not to send any.
     pub audio: Option<crate::audio::Player>,
+    /// Nudge the pointer when the user is idle so the Mac's display-sleep
+    /// timer doesn't stop the stream (see `--no-keep-awake`).
+    pub keep_awake: bool,
 }
 
 pub type AuthHook = Arc<dyn Fn(bool) + Send + Sync>;
@@ -245,6 +248,12 @@ pub struct Shared {
     udp: Mutex<Vec<UdpSocket>>,
     op: SharedOp,
     metrics: metrics::Metrics,
+    /// Last pointer event sent to the host, for the keep-awake nudge.
+    last_pointer: Mutex<Option<(u8, u16, u16)>>,
+    /// Clock ms of the last input (key or pointer) sent to the host.
+    last_input: AtomicU64,
+    /// Keep the Mac's display awake while connected.
+    keep_awake: bool,
 }
 
 impl Shared {
@@ -310,6 +319,9 @@ impl Session {
             udp: Mutex::new(Vec::new()),
             op: cfg.op.clone(),
             metrics: metrics::Metrics::default(),
+            last_pointer: Mutex::new(None),
+            last_input: AtomicU64::new(0),
+            keep_awake: cfg.keep_awake,
         });
         let threads = Arc::new(Mutex::new(Vec::new()));
         let session = Session { shared: shared.clone(), threads: threads.clone() };
@@ -352,6 +364,7 @@ impl Session {
     pub fn key(&self, down: bool, keysym: u32) {
         if let Some(c) = self.control() {
             c.send(&messages::key_event(down, keysym));
+            self.shared.touch(&self.shared.last_input);
         }
     }
 
@@ -359,6 +372,8 @@ impl Session {
     pub fn pointer(&self, buttons: u8, x: u16, y: u16) {
         if let Some(c) = self.control() {
             c.send(&messages::encrypted_pointer_event(&c.record_key, buttons, x, y));
+            *self.shared.last_pointer.lock() = Some((buttons, x, y));
+            self.shared.touch(&self.shared.last_input);
         }
     }
 

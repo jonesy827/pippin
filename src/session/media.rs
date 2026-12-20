@@ -1081,6 +1081,10 @@ pub(super) fn decoder(shared: Arc<Shared>, rx: Receiver<DecoderMsg>, fb: Sender<
 
 const TICK: Duration = Duration::from_millis(500);
 const SR_EVERY_TICKS: u64 = 10;
+/// How long without input before nudging the pointer to keep the Mac's
+/// display awake. The host's idle timer fires after about 30 s on the test
+/// machine, so stay well under that.
+const KEEP_AWAKE_IDLE_MS: u64 = 10_000;
 const KEYFRAME_MIN_INTERVAL: Duration = Duration::from_millis(500);
 const HEARTBEAT_PAYLOAD: [u8; 4] = [0x00, 0x68, 0x34, 0x00];
 const AUDIO_PT: u8 = 101;
@@ -1246,6 +1250,46 @@ impl FeedbackSender {
         if let Some(c) = self.shared.control.get() {
             c.send(&crate::proto::messages::fbu_request(true, 0, 0, 1, 1));
         }
+        self.keep_awake();
+    }
+
+    /// The Mac's screen sharing service only prevents *system* sleep while a
+    /// client is connected; the display still sleeps on the Mac's own idle
+    /// timer, and the stream stops with it. A pointer event counts as user
+    /// activity on the Mac, so once the user has been idle for a while,
+    /// nudge the pointer a pixel and back.
+    fn keep_awake(&mut self) {
+        if !self.shared.keep_awake {
+            return;
+        }
+        // Nudge at once the first time: the Mac's display-sleep timer may
+        // already be close to expiring when the session starts, and waiting
+        // a full interval would let it fire first.
+        let idle_ms = self.shared.since_ms(&self.shared.last_input);
+        if self.shared.last_input.load(Ordering::Relaxed) != 0 && idle_ms < KEEP_AWAKE_IDLE_MS {
+            return;
+        }
+        let (buttons, x, y) = match *self.shared.last_pointer.lock() {
+            Some(p) => p,
+            None => {
+                // No pointer event has been sent yet, so the Mac's cursor
+                // position is unknown. Start from the canvas centre; the
+                // first nudge moves it there.
+                let Some((w, h)) = *self.shared.canvas.lock() else { return };
+                (0, (w / 2).min(u16::MAX as u32) as u16, (h / 2).min(u16::MAX as u32) as u16)
+            }
+        };
+        if buttons != 0 {
+            // A button is held: the user is dragging something. Don't move it.
+            return;
+        }
+        let Some(c) = self.shared.control.get() else { return };
+        let (nx, ny) = nudge_point(x, y);
+        c.send(&crate::proto::messages::encrypted_pointer_event(&c.record_key, 0, nx, ny));
+        c.send(&crate::proto::messages::encrypted_pointer_event(&c.record_key, 0, x, y));
+        *self.shared.last_pointer.lock() = Some((0, x, y));
+        self.shared.touch(&self.shared.last_input);
+        tracing::debug!("keep-awake: nudged the pointer at {x},{y}");
     }
 
     /// Packets arriving but no pictures coming out means the decoder is
@@ -1329,10 +1373,22 @@ pub(super) fn feedback(
     }
 }
 
+/// Where the keep-awake nudge moves the pointer: one pixel away from `x`,
+/// staying on the canvas.
+fn nudge_point(x: u16, y: u16) -> (u16, u16) {
+    (if x > 0 { x - 1 } else { x + 1 }, y)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::rtp::srtp::RtpPacket;
+
+    #[test]
+    fn nudge_stays_on_the_canvas() {
+        assert_eq!(nudge_point(100, 50), (99, 50));
+        assert_eq!(nudge_point(0, 50), (1, 50));
+    }
 
     #[test]
     fn nack_watch_outlives_holds() {

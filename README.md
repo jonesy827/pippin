@@ -113,6 +113,7 @@ When prompted in a terminal, `pippin` offers to save your password to the deskto
 | `--after-loss idr\|conceal` | On packet loss, freeze until the next keyframe (`idr`, default) or continue with visual artifacts (`conceal`). |
 | `--share-ports` | Allow another `pippin` session, to a different Mac, at the same time. Both sessions need this flag. |
 | `--no-audio` | Mute audio and instruct the Mac not to stream sound. |
+| `--no-keep-awake` | Let the Mac's display sleep while connected. By default pippin nudges the pointer after 10 s without input so the Mac's display-sleep timer doesn't stop the stream. |
 | `--swap-ctrl-cmd` | Map `Ctrl` to `⌘`. By default, `Super` is `⌘` and `Alt` is `⌥`. |
 | `--map KEY=MODIFIER` | Choose what `ctrl`, `super` and `alt` do on the Mac: `ctrl`, `cmd`, `option` or `none`. Separate entries with commas, and prefix a key with `left-` or `right-` for one side, e.g. `--map ctrl=cmd,super=ctrl,right-alt=none`. |
 | `--capture-on-click` | Capture input when you click into the Mac (see [Session Toolbar](#session-toolbar)). |
