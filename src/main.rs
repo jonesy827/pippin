@@ -158,6 +158,11 @@ struct Cli {
     /// makes `restart` on the PIPPIN_CONTROL_FIFO exit.
     #[arg(long)]
     no_reconnect: bool,
+    /// Let the Mac's display sleep while connected. By default pippin
+    /// nudges the pointer after 30 s without input, which resets the Mac's
+    /// display-sleep timer.
+    #[arg(long)]
+    no_keep_awake: bool,
     /// More logging; repeat for debug output.
     #[arg(short, long, action = clap::ArgAction::Count)]
     verbose: u8,
@@ -445,6 +450,7 @@ fn connect(
         // lines such as `fps 30` or `hold off` to this FIFO.
         control_fifo: std::env::var_os("PIPPIN_CONTROL_FIFO").map(PathBuf::from),
         audio: audio.clone(),
+        keep_awake: !cli.no_keep_awake,
     };
     let opts = ui::Options {
         title: format!("{host_name} — pippin"),
