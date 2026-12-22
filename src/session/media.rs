@@ -122,7 +122,7 @@ fn is_timeout(e: &std::io::Error) -> bool {
 }
 
 fn is_rtcp(pkt: &[u8]) -> bool {
-    pkt.len() >= 8 && (200..=207).contains(&(pkt[1] & 0x7f))
+    pkt.len() >= 8 && (200..=207).contains(&pkt[1])
 }
 
 /// Keeps the host's sender reports (for our receiver reports) and folds any
@@ -1333,6 +1333,16 @@ pub(super) fn feedback(
 mod tests {
     use super::*;
     use crate::rtp::srtp::RtpPacket;
+
+    #[test]
+    fn distinguishes_rtcp_reports_from_rtp() {
+        assert!(is_rtcp(&rtcp::empty_sender_report(1)));
+        assert!(is_rtcp(&rtcp::receiver_report(1, &[])));
+        assert!(!is_rtcp(&[0x80, 200]));
+        for pt in [100, AUDIO_PT, 100 | 0x80, AUDIO_PT | 0x80] {
+            assert!(!is_rtcp(&[0x80, pt, 0, 0, 0, 0, 0, 0]));
+        }
+    }
 
     #[test]
     fn nack_watch_outlives_holds() {
