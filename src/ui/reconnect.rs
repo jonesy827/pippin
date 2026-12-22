@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 const FIRST_DELAY: Duration = Duration::from_secs(1);
 const MAX_DELAY: Duration = Duration::from_secs(30);
-/// Stop reconnecting once this long has passed without any video.
+/// Stop reconnecting this long after the drop, if no video came since.
 const GIVE_UP_AFTER: Duration = Duration::from_secs(10 * 60);
 
 /// Doubling delay between reconnect attempts, capped at [`MAX_DELAY`].
@@ -52,9 +52,10 @@ pub struct Reconnector {
     connected_once: bool,
     reconnecting: bool,
     backoff: Backoff,
-    /// Last sign the host really works: the latest picture, or the first
-    /// connect if none has arrived yet.
-    alive_at: Option<Instant>,
+    /// When the session dropped. Only a picture clears it, as the host may
+    /// accept a connection and then send nothing. Not the time of the last
+    /// picture: a still screen can go without one for long.
+    down_since: Option<Instant>,
 }
 
 impl Reconnector {
@@ -71,7 +72,6 @@ impl Reconnector {
     /// backoff keeps growing until [`Self::video`].
     pub fn connected(&mut self) {
         self.connected_once = true;
-        self.alive_at.get_or_insert_with(Instant::now);
         self.reconnecting = false;
     }
 
@@ -85,11 +85,7 @@ impl Reconnector {
     /// A picture arrived: the session really works, so the next drop
     /// starts again from the first delay.
     pub fn video(&mut self) {
-        self.video_at(Instant::now());
-    }
-
-    fn video_at(&mut self, now: Instant) {
-        self.alive_at = Some(now);
+        self.down_since = None;
         self.backoff.reset();
     }
 
@@ -103,7 +99,8 @@ impl Reconnector {
         if !(self.enabled && self.connected_once && retryable) {
             return OnEnd::Exit;
         }
-        if self.alive_at.is_some_and(|t| now.duration_since(t) >= GIVE_UP_AFTER) {
+        let down_since = *self.down_since.get_or_insert(now);
+        if now.duration_since(down_since) >= GIVE_UP_AFTER {
             return OnEnd::GiveUp;
         }
         self.reconnecting = true;
@@ -190,13 +187,28 @@ mod tests {
         let mut r = Reconnector::new(true);
         r.connected();
         let t0 = Instant::now();
-        r.video_at(t0);
-        assert_eq!(r.ended_at(true, t0 + Duration::from_secs(5)), secs(1));
+        r.video();
+        assert_eq!(r.ended_at(true, t0), secs(1));
+        // Connecting without a picture doesn't stop the clock.
+        r.connected();
         assert_eq!(r.ended_at(true, t0 + GIVE_UP_AFTER - Duration::from_secs(1)), secs(2));
         assert_eq!(r.ended_at(true, t0 + GIVE_UP_AFTER), OnEnd::GiveUp);
-        // A picture in between restarts the clock.
-        r.video_at(t0 + GIVE_UP_AFTER);
+        // A picture does.
+        r.video();
         assert_eq!(r.ended_at(true, t0 + GIVE_UP_AFTER + Duration::from_secs(60)), secs(1));
+    }
+
+    #[test]
+    fn drop_after_a_long_still_screen_retries() {
+        let mut r = Reconnector::new(true);
+        let t0 = Instant::now();
+        r.connected();
+        r.video();
+        // No picture for 20 minutes, then the connection drops.
+        let drop = t0 + 2 * GIVE_UP_AFTER;
+        assert_eq!(r.ended_at(true, drop), secs(1));
+        assert_eq!(r.ended_at(true, drop + Duration::from_secs(60)), secs(2));
+        assert_eq!(r.ended_at(true, drop + GIVE_UP_AFTER), OnEnd::GiveUp);
     }
 
     #[test]
