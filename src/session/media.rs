@@ -1,7 +1,7 @@
 //! UDP media threads: SRTP video receive, HEVC decode and RTCP feedback.
 
 use std::collections::hash_map::Entry;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::ErrorKind;
 use std::net::{SocketAddrV4, UdpSocket};
 use std::sync::Arc;
@@ -77,6 +77,9 @@ impl KeyframeCause {
 pub enum Feedback {
     /// Ask for an IDR on one tile, or on every tile.
     Keyframe(Option<usize>, KeyframeCause),
+    /// The viewer lost its picture: ask for an IDR on every tile, and for
+    /// those asked too recently once the limit allows it.
+    Refresh,
     /// Retransmission request: media SSRC and lost sequence numbers.
     Nack(u32, Vec<u16>),
     /// The base tile decoded cleanly up to this DONL.
@@ -1130,6 +1133,47 @@ impl LinkStats {
     }
 }
 
+/// Allows one keyframe request per tile every [`KEYFRAME_MIN_INTERVAL`].
+#[derive(Default)]
+struct KeyframeLimit {
+    last: HashMap<usize, Instant>,
+    /// Tiles to ask for again when their interval is over.
+    deferred: HashSet<usize>,
+}
+
+impl KeyframeLimit {
+    /// Whether `tile` can be asked for now. This counts as the request, and
+    /// also answers a deferred one.
+    fn allow(&mut self, tile: usize, now: Instant) -> bool {
+        if self.last.get(&tile).is_some_and(|l| now.duration_since(*l) < KEYFRAME_MIN_INTERVAL) {
+            return false;
+        }
+        self.last.insert(tile, now);
+        self.deferred.remove(&tile);
+        true
+    }
+
+    /// When the tile was last asked for plus the interval.
+    fn due(&self, tile: usize) -> Option<Instant> {
+        self.last.get(&tile).map(|&l| l + KEYFRAME_MIN_INTERVAL)
+    }
+
+    /// When the next deferred request can go out.
+    fn next_due(&self) -> Option<Instant> {
+        self.deferred.iter().filter_map(|&t| self.due(t)).min()
+    }
+
+    /// Removes and returns the deferred tiles that can be asked for now.
+    fn take_due(&mut self, now: Instant) -> Vec<usize> {
+        let due: Vec<usize> =
+            self.deferred.iter().copied().filter(|&t| self.due(t).is_none_or(|d| d <= now)).collect();
+        due.iter().for_each(|t| {
+            self.deferred.remove(t);
+        });
+        due
+    }
+}
+
 struct FeedbackSender {
     shared: Arc<Shared>,
     s: FeedbackSockets,
@@ -1137,7 +1181,7 @@ struct FeedbackSender {
     audio: SrtpSender,
     our_ssrc: u32,
     fir_seq: u8,
-    last_keyframe: HashMap<usize, Instant>,
+    keyframes: KeyframeLimit,
     last_ltr: Option<u16>,
     last_stall_keyframe: Option<Instant>,
     stall_reset_done: bool,
@@ -1155,7 +1199,11 @@ impl FeedbackSender {
         }
     }
 
-    fn keyframe(&mut self, tile: Option<usize>, cause: KeyframeCause) {
+    /// `defer`: send a request that comes too soon after the last one when
+    /// the limit allows it, instead of dropping it. Not for losses: the
+    /// request before usually repairs them too, and if not they are asked
+    /// for again (`check_stall`).
+    fn keyframe(&mut self, tile: Option<usize>, cause: KeyframeCause, defer: bool) {
         let ssrcs = self.shared.tile_ssrcs.lock().clone();
         let targets: Vec<usize> = match tile {
             Some(t) => vec![t],
@@ -1172,11 +1220,14 @@ impl FeedbackSender {
         let now = Instant::now();
         for t in targets {
             let Some(&target) = ssrcs.get(t) else { continue };
-            if self.last_keyframe.get(&t).is_some_and(|l| now.duration_since(*l) < KEYFRAME_MIN_INTERVAL) {
-                metrics.keyframes_suppressed.fetch_add(1, Ordering::Relaxed);
+            if !self.keyframes.allow(t, now) {
+                if defer {
+                    self.keyframes.deferred.insert(t);
+                } else {
+                    metrics.keyframes_suppressed.fetch_add(1, Ordering::Relaxed);
+                }
                 continue;
             }
-            self.last_keyframe.insert(t, now);
             self.fir_seq = self.fir_seq.wrapping_add(1);
             tracing::debug!("keyframe request ({}, {}) for tile {t}", kind.name(), cause.name());
             let pkt = rtcp::recovery_request(kind, self.our_ssrc, target, self.fir_seq);
@@ -1185,9 +1236,16 @@ impl FeedbackSender {
         }
     }
 
+    fn send_deferred(&mut self) {
+        for t in self.keyframes.take_due(Instant::now()) {
+            self.keyframe(Some(t), KeyframeCause::Other, true);
+        }
+    }
+
     fn handle(&mut self, msg: Feedback) {
         match msg {
-            Feedback::Keyframe(t, cause) => self.keyframe(t, cause),
+            Feedback::Keyframe(t, cause) => self.keyframe(t, cause, false),
+            Feedback::Refresh => self.keyframe(None, KeyframeCause::Other, true),
             Feedback::Nack(ssrc, lost) => {
                 if let Some(pkt) = rtcp::nack(self.our_ssrc, ssrc, &lost) {
                     self.ctrl(&pkt);
@@ -1258,7 +1316,7 @@ impl FeedbackSender {
             && self.shared.metrics.awaiting_idr.load(Ordering::Relaxed)
         {
             tracing::debug!("still waiting for a keyframe after {stalled} ms; asking again");
-            self.keyframe(None, KeyframeCause::Stall);
+            self.keyframe(None, KeyframeCause::Stall, false);
         }
         // Concealing, pictures keep coming, so the checks on `stalled`
         // never fire: ask again while the smear lasts.
@@ -1268,7 +1326,7 @@ impl FeedbackSender {
             if flowing && smeared >= retry && self.last_conceal_retry.is_none_or(|t| t.elapsed() >= retry) {
                 tracing::debug!("smeared for {} ms; asking again for a keyframe", smeared.as_millis());
                 self.last_conceal_retry = Some(Instant::now());
-                self.keyframe(None, KeyframeCause::Stall);
+                self.keyframe(None, KeyframeCause::Stall, false);
             }
         } else if let Some(t) = self.concealing_since.take() {
             tracing::debug!("smear repaired after {} ms (or less)", t.elapsed().as_millis());
@@ -1280,7 +1338,7 @@ impl FeedbackSender {
         if self.last_stall_keyframe.is_none_or(|t| t.elapsed() >= STALL_KEYFRAME_EVERY) {
             tracing::debug!("no picture for {stalled} ms; requesting keyframes");
             self.last_stall_keyframe = Some(Instant::now());
-            self.keyframe(None, KeyframeCause::Stall);
+            self.keyframe(None, KeyframeCause::Stall, false);
         }
         if stalled > STALL_RESET_MS && !self.stall_reset_done {
             tracing::warn!("video stalled for {} s; resetting decoder", stalled / 1000);
@@ -1304,7 +1362,7 @@ pub(super) fn feedback(
         audio: SrtpSender::new(&offer.audio_key_v, offer.audio_ssrc),
         our_ssrc: offer.video_ssrc,
         fir_seq: 0,
-        last_keyframe: HashMap::new(),
+        keyframes: KeyframeLimit::default(),
         last_ltr: None,
         last_stall_keyframe: None,
         concealing_since: None,
@@ -1321,7 +1379,9 @@ pub(super) fn feedback(
             fs.tick(n, &dec);
             next_tick = now + TICK;
         }
-        match rx.recv_timeout(next_tick.saturating_duration_since(Instant::now())) {
+        fs.send_deferred();
+        let wake = fs.keyframes.next_due().map_or(next_tick, |d| d.min(next_tick));
+        match rx.recv_timeout(wake.saturating_duration_since(Instant::now())) {
             Ok(msg) => fs.handle(msg),
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
@@ -1350,6 +1410,31 @@ mod tests {
         w.nacked(1, &[7], t0);
         w.expire(ms(1000));
         assert_eq!(w.arrived(1, 7, ms(1000)), None);
+    }
+
+    #[test]
+    fn deferred_keyframe_is_sent_once_after_the_limit() {
+        let t0 = Instant::now();
+        let ms = |n| t0 + Duration::from_millis(n);
+        let mut l = KeyframeLimit::default();
+        assert!(l.allow(0, t0));
+        assert!(l.allow(1, ms(100)));
+        // Dropped without deferring: nothing to send later.
+        assert!(!l.allow(0, ms(110)));
+        assert_eq!(l.next_due(), None);
+        for t in [0, 1] {
+            assert!(!l.allow(t, ms(120)));
+            l.deferred.insert(t);
+        }
+        assert_eq!(l.next_due(), Some(ms(500)));
+        assert!(l.take_due(ms(499)).is_empty());
+        assert_eq!(l.take_due(ms(500)), [0]);
+        assert!(l.allow(0, ms(500)));
+        assert_eq!(l.next_due(), Some(ms(600)));
+        // Another request for the tile does the deferred one's job.
+        assert!(l.allow(1, ms(600)));
+        assert_eq!(l.next_due(), None);
+        assert!(l.take_due(ms(2000)).is_empty());
     }
 
     #[test]
