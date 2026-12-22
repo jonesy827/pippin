@@ -493,8 +493,12 @@ impl ApplicationHandler<Tagged> for App {
             }
             Event::Canvas { width, height } => {
                 tracing::info!("canvas {width}x{height}");
-                if let Some(r) = &mut self.renderer {
-                    r.set_canvas(width, height);
+                // The host only sends the tiles that change, so without a
+                // keyframe the others would stay black.
+                if let (Some(r), Some(s)) = (&mut self.renderer, &self.session)
+                    && r.set_canvas(width, height)
+                {
+                    s.request_keyframe();
                 }
             }
             Event::Cursor(c) => {

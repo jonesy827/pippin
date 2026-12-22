@@ -284,15 +284,18 @@ impl Renderer {
         self.surface.configure(&self.device, &self.config);
     }
 
-    pub fn set_canvas(&mut self, width: u32, height: u32) {
+    /// Returns true if this cleared the picture.
+    pub fn set_canvas(&mut self, width: u32, height: u32) -> bool {
         self.canvas = Some((width, height));
         if let Some((_, coverage)) = &mut self.startup {
             coverage.announced = self.canvas;
         }
-        if self.planes.as_ref().is_some_and(|p| p.width != width || p.height != height) {
+        let clear = self.planes.as_ref().is_some_and(|p| p.width != width || p.height != height);
+        if clear {
             // Recreated at the new size by the next picture.
             self.planes = None;
         }
+        clear
     }
 
     /// Darkens the canvas, e.g. while the session is down.
