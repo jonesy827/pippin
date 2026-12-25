@@ -496,6 +496,9 @@ impl Renderer {
             self.controls.gpu.render(&mut pass, &jobs, &screen);
         }
         self.queue.submit(extra.into_iter().chain([enc.finish()]));
+        // Let winit pace redraws via Wayland frame callbacks. A hidden
+        // surface can otherwise block in EGL and stop dispatching pings.
+        window.pre_present_notify();
         self.queue.present(frame);
         if drew_canvas && let Some((startup, coverage)) = &mut self.startup {
             let (first, complete) = coverage.presented(known_canvas);
