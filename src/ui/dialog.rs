@@ -181,9 +181,16 @@ impl Form {
     fn ui(&mut self, ui: &mut egui::Ui) -> Option<bool> {
         let mut action = None;
         let (enter, esc) = ui.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
-        // While the list of Macs is open, Esc closes it and Enter picks the
-        // focused Mac; neither closes the dialog.
+        // While the list of Macs is open, Esc closes it and Enter picks a
+        // Mac; neither closes the dialog.
         let list_open = egui::Popup::is_any_open(ui.ctx());
+        let pick = enter && list_open;
+        if pick {
+            // egui would also click whatever has the focus, e.g. a checkbox.
+            ui.input_mut(|i| {
+                i.events.retain(|e| !matches!(e, egui::Event::Key { key: egui::Key::Enter, pressed: true, .. }));
+            });
+        }
         let (enter, esc) = (enter && !list_open, esc && !list_open);
         let found = (self.discovered)();
         let mut picker = Picker { picked: None, button: egui::Rect::NOTHING, items: Vec::new() };
@@ -211,7 +218,7 @@ impl Form {
                     let r = if label == "Host" {
                         ui.horizontal(|ui| {
                             let r = ui.add(edit.desired_width(FIELD_WIDTH));
-                            picker = mac_picker(ui, &found, enter, r.rect.height());
+                            picker = mac_picker(ui, &found, enter, pick, r.rect.height());
                             r
                         })
                         .inner
@@ -309,8 +316,9 @@ struct Picker {
 }
 
 /// A button that lists the Macs on the network, for filling in the host;
-/// square, as tall as the field beside it.
-fn mac_picker(ui: &mut egui::Ui, found: &mdns::Found, enter: bool, height: f32) -> Picker {
+/// square, as tall as the field beside it. `pick` picks the focused Mac from
+/// the open list.
+fn mac_picker(ui: &mut egui::Ui, found: &mdns::Found, enter: bool, pick: bool, height: f32) -> Picker {
     let size = egui::Vec2::splat(height);
     let button = ui.add_sized(size, egui::Button::new("🔍")).on_hover_text("Find Macs on this network");
     let mut picker = Picker { picked: None, button: button.rect, items: Vec::new() };
@@ -331,13 +339,51 @@ fn mac_picker(ui: &mut egui::Ui, found: &mdns::Found, enter: bool, height: f32) 
                 ui.label(note);
             }
             egui::ScrollArea::vertical().max_height(160.0).show(ui, |ui| {
+                let mut rows = Vec::new();
                 for mac in &found.macs {
                     let address = egui::RichText::new(mac.address.to_string()).weak();
-                    let r = ui.add(egui::Button::new(&mac.name).right_text(address)).on_hover_text(&mac.host);
+                    // By name, so the focus stays on a Mac as others come and go.
+                    let id = egui::UiBuilder::new().id(egui::Id::new(("mac", &mac.name)));
+                    let r = ui
+                        .scope_builder(id, |ui| ui.add(egui::Button::new(&mac.name).right_text(address)))
+                        .inner
+                        .on_hover_text(&mac.host);
                     picker.items.push(r.rect.center());
                     if r.clicked() {
                         picker.picked = Some(mac.target());
                     }
+                    if r.gained_focus() {
+                        r.scroll_to_me(None);
+                    }
+                    rows.push(r);
+                }
+                if rows.is_empty() {
+                    return;
+                }
+                // The focus belongs in the list while it's open, and shows
+                // what Enter picks.
+                let focused = rows.iter().position(|r| r.has_focus());
+                let at = focused.unwrap_or(0);
+                if pick {
+                    picker.picked = Some(found.macs[at].target());
+                    ui.close();
+                    return;
+                }
+                // egui's own arrow keys would also go to widgets behind the
+                // list.
+                let arrows = egui::EventFilter { vertical_arrows: true, horizontal_arrows: true, ..Default::default() };
+                ui.memory_mut(|m| m.set_focus_lock_filter(rows[at].id, arrows));
+                let (up, down) = ui.input(|i| (i.key_pressed(egui::Key::ArrowUp), i.key_pressed(egui::Key::ArrowDown)));
+                let to = match focused {
+                    None => 0,
+                    Some(_) if up => at.saturating_sub(1),
+                    Some(_) if down => (at + 1).min(rows.len() - 1),
+                    Some(_) => at,
+                };
+                if focused != Some(to) {
+                    rows[to].request_focus();
+                    rows[to].scroll_to_me(None);
+                    ui.ctx().request_repaint();
                 }
             });
         });
@@ -793,12 +839,67 @@ mod tests {
         let mut run = Run::new(fields("mac", "alice", true), None, true);
         run.click(run.form.mac_button.center());
         assert!(run.list_open());
-        assert_eq!(run.press(egui::Key::Enter), None, "doesn't connect from the list");
-        assert!(run.list_open());
         assert_eq!(run.press(egui::Key::Escape), None);
         assert!(!run.list_open());
         assert_eq!(run.form.fields.host, "mac");
         assert_eq!(run.press(egui::Key::Escape), Some(false));
+    }
+
+    #[test]
+    fn enter_picks_from_the_list_and_closes_it() {
+        // The focus starts on the password, then the two checkboxes.
+        for tabs in 0..3 {
+            for (downs, host) in [(0, "Alices-Mac.local"), (1, "10.0.0.3")] {
+                let mut run = Run::new(fields("mac", "alice", true), None, true);
+                for _ in 0..tabs {
+                    run.press(egui::Key::Tab);
+                    run.send(vec![]);
+                }
+                run.click(run.form.mac_button.center());
+                run.send(vec![]);
+                for _ in 0..downs {
+                    run.press(egui::Key::ArrowDown);
+                    run.send(vec![]);
+                }
+                assert_eq!(run.press(egui::Key::Enter), None, "doesn't connect from the list");
+                run.send(vec![]);
+                assert!(!run.list_open());
+                let f = &run.form.fields;
+                assert_eq!(f.host, host);
+                assert!(f.remember_target, "not toggled");
+                assert!(!f.password_choice_made, "not toggled");
+            }
+        }
+    }
+
+    #[test]
+    fn enter_in_an_empty_list_changes_nothing() {
+        // All the way round, so also from Cancel and the list's button.
+        for tabs in 0..8 {
+            let mut run = Run::new(fields("mac", "alice", true), None, true);
+            run.form.discovered = Box::new(Default::default);
+            for _ in 0..tabs {
+                run.press(egui::Key::Tab);
+                run.send(vec![]);
+            }
+            run.click(run.form.mac_button.center());
+            assert_eq!(run.press(egui::Key::Enter), None);
+            run.send(vec![]);
+            assert!(run.list_open(), "still searching");
+            assert_eq!(run.form.fields, fields("mac", "alice", true));
+        }
+    }
+
+    #[test]
+    fn the_focus_stays_on_a_mac_as_others_appear() {
+        let mut run = Run::new(fields("", "alice", false), None, true);
+        run.form.discovered = Box::new(|| mdns::Found { macs: found().macs.split_off(1), ..found() });
+        run.click(run.form.mac_button.center());
+        run.send(vec![]);
+        run.form.discovered = Box::new(found);
+        run.send(vec![]);
+        run.press(egui::Key::Enter);
+        assert_eq!(run.form.fields.host, "10.0.0.3");
     }
 
     #[test]

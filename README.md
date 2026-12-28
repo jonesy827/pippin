@@ -103,7 +103,7 @@ Unless `--dialog` is passed, `pippin` checks for your password in the following 
 pass show mac | pippin my-mac.local -u alice --password-stdin
 ```
 
-The **🔍** button next to the host lists the Macs on your network with Screen Sharing turned on. Pick one to fill in its host name. The list comes from Avahi, which most desktops run; Macs on another network or behind a VPN won't show up, but you can still type their name or address.
+The **🔍** button next to the host lists the Macs on your network with Screen Sharing turned on. Pick one to fill in its host name, with the mouse or with the arrow keys and Enter. The list comes from Avahi, which most desktops run; Macs on another network or behind a VPN won't show up, but you can still type their name or address.
 
 The connect dialog has two separate checkboxes, both off until you tick them:
 * **Remember host and user** fills in the last Mac you connected to the next time the dialog opens. They are stored in `~/.local/state/pippin/last-connection` (or under `$XDG_STATE_HOME`), never with the password.
