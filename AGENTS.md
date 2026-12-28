@@ -18,7 +18,7 @@ cargo test
 cargo clippy --all-targets
 ```
 
-CI runs all three on stable and 1.95, plus `nix build`. Clippy currently warns in `src/proto/handshake.rs` and `src/ui/dialog.rs`; don't add new warnings.
+CI runs all three on stable and 1.95, plus `nix build` and a check that `packaging/flatpak/cargo-sources.json` matches `Cargo.lock` (run `packaging/flatpak/cargo-sources.py` after changing `Cargo.lock`). Clippy currently warns in `src/proto/handshake.rs` and `src/ui/dialog.rs`; don't add new warnings.
 
 Tests marked `--ignored` need hardware or sample data:
 

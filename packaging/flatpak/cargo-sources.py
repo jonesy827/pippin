@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026 pippin contributors.
 """Writes cargo-sources.json from Cargo.lock, so flatpak-builder can build
-offline. Run it after every change to Cargo.lock.
+offline. Run it after every change to Cargo.lock. With --check it writes
+nothing and fails if the file is out of date, for CI.
 
 Uses only the standard library and no network: every crate's URL and
 SHA-256 come from Cargo.lock, and flatpak-builder checks each download
@@ -11,6 +12,7 @@ flatpak-builder-tools, for crates.io packages only; a git dependency or
 another registry is an error.
 """
 
+import argparse
 import json
 import sys
 import tomllib
@@ -63,11 +65,20 @@ def sources(lock: dict) -> list:
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description="Writes cargo-sources.json from Cargo.lock.")
+    parser.add_argument("--check", action="store_true", help="only check that the file is up to date")
+    args = parser.parse_args()
     here = Path(__file__).resolve().parent
     with open(here.parent.parent / "Cargo.lock", "rb") as f:
         lock = tomllib.load(f)
     out = here / "cargo-sources.json"
-    out.write_text(json.dumps(sources(lock), indent=4))
+    text = json.dumps(sources(lock), indent=4)
+    if args.check:
+        if not out.exists() or out.read_text() != text:
+            sys.exit(f"{out.name} doesn't match Cargo.lock; run packaging/flatpak/cargo-sources.py")
+        print(f"{out.name} matches Cargo.lock")
+        return
+    out.write_text(text)
     print(f"Wrote {out}")
 
 

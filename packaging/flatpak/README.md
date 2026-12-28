@@ -19,7 +19,7 @@ flatpak-builder --repo=repo --force-clean build dev.getpippin.Pippin.yml
 flatpak build-bundle repo pippin.flatpak dev.getpippin.Pippin
 ```
 
-`flatpak-builder` builds offline, so every crate in `Cargo.lock` is listed in `cargo-sources.json`. `cargo-sources.py` regenerates it from `Cargo.lock` alone: it needs Python 3.11 or newer and no network, since `Cargo.lock` has every crate's checksum and `flatpak-builder` checks each download against it. Its output matches [flatpak-cargo-generator](https://github.com/flatpak/flatpak-builder-tools/tree/master/cargo)'s for crates.io packages; it stops with an error if a git dependency is added, which would need that tool instead.
+`flatpak-builder` builds offline, so every crate in `Cargo.lock` is listed in `cargo-sources.json`. `cargo-sources.py` regenerates it from `Cargo.lock` alone: it needs Python 3.11 or newer and no network, since `Cargo.lock` has every crate's checksum and `flatpak-builder` checks each download against it. Its output matches [flatpak-cargo-generator](https://github.com/flatpak/flatpak-builder-tools/tree/master/cargo)'s for crates.io packages; it stops with an error if a git dependency is added, which would need that tool instead. CI runs `cargo-sources.py --check`, which fails if the file is out of date.
 
 ## Permissions
 
@@ -64,7 +64,7 @@ That changes if `pippin` ever runs without a window, for example with a tray ico
 
 ## Publishing on Flathub
 
-Not done yet:
+This package is for local builds for now. Flathub doesn't accept AI-written manifests, and this one was written with an AI agent, so a submission needs a manifest written by a person. Also open:
 
 * **App ID:** `dev.getpippin.Pippin` assumes the owner of `getpippin.dev` verifies it on Flathub. Without the domain, use `io.github.jonesy827.Pippin`, and rename the manifest and metainfo files to match.
 * **Source:** Switch the manifest's `dir` source to the release tag (the comment shows how), and add each release to the metainfo.
