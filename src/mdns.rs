@@ -11,6 +11,7 @@
 //! same question over the system D-Bus, which the sandbox can reach.
 
 use std::collections::BTreeMap;
+use std::future::Future;
 use std::net::Ipv4Addr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -27,6 +28,17 @@ const IF_UNSPEC: i32 = -1;
 const PROTO_INET: i32 = 0;
 /// `AVAHI_LOOKUP_RESULT_LOCAL`: published by this machine.
 const RESULT_LOCAL: u32 = 8;
+/// How long to wait for an answer over D-Bus, which has no limit of its own.
+/// Avahi gives up on a lookup after 5 seconds, so only a hung one takes longer.
+const ANSWER_TIME: Duration = Duration::from_secs(6);
+
+/// Runs `f`, or fails once `limit` has passed.
+async fn within<T, E: Into<anyhow::Error>>(limit: Duration, f: impl Future<Output = Result<T, E>>) -> Result<T> {
+    match select(std::pin::pin!(f), async_io::Timer::after(limit)).await {
+        Either::Left((r, _)) => r.map_err(Into::into),
+        Either::Right(_) => bail!("no answer within {limit:?}"),
+    }
+}
 
 /// Whether `host` is a multicast DNS name, such as `my-mac.local`.
 pub fn is_local_name(host: &str) -> bool {
@@ -37,16 +49,19 @@ pub fn is_local_name(host: &str) -> bool {
 
 /// Resolves `host` to an IPv4 address through Avahi's D-Bus API.
 pub fn resolve_ipv4(host: &str) -> Result<Ipv4Addr> {
-    let bus = zbus::blocking::Connection::system().context("connecting to the system bus")?;
-    let reply = bus
-        .call_method(
+    let ask = async {
+        let bus = zbus::Connection::system().await.context("connecting to the system bus")?;
+        bus.call_method(
             Some("org.freedesktop.Avahi"),
             "/",
             Some("org.freedesktop.Avahi.Server"),
             "ResolveHostName",
             &(IF_UNSPEC, PROTO_INET, host, PROTO_INET, 0u32),
         )
-        .context("asking Avahi")?;
+        .await
+        .context("asking Avahi")
+    };
+    let reply = async_io::block_on(within(ANSWER_TIME, ask))?;
     let (_interface, _protocol, _name, _aprotocol, address, _flags): (i32, i32, String, i32, String, u32) =
         reply.body().deserialize().context("reading Avahi's answer")?;
     address.parse().with_context(|| format!("Avahi answered {address:?}"))
@@ -162,7 +177,7 @@ impl Drop for Browser {
 
 async fn browse(s: &Shared) -> Result<()> {
     const AVAHI: &str = "org.freedesktop.Avahi";
-    let bus = zbus::Connection::system().await.context("No system bus")?;
+    let bus = within(ANSWER_TIME, zbus::Connection::system()).await.context("No system bus")?;
     // Listen before the browser exists: it may signal before its path is
     // known here. Those signals wait in the stream.
     let rule = zbus::MatchRule::builder()
@@ -170,17 +185,10 @@ async fn browse(s: &Shared) -> Result<()> {
         .sender(AVAHI)?
         .interface("org.freedesktop.Avahi.ServiceBrowser")?
         .build();
-    let mut signals = zbus::MessageStream::for_match_rule(rule, &bus, None).await?;
-    let reply = bus
-        .call_method(
-            Some(AVAHI),
-            "/",
-            Some("org.freedesktop.Avahi.Server"),
-            "ServiceBrowserNew",
-            &(IF_UNSPEC, PROTO_INET, SCREEN_SHARING, "", 0u32),
-        )
-        .await
-        .context("Avahi isn't available")?;
+    let mut signals = within(ANSWER_TIME, zbus::MessageStream::for_match_rule(rule, &bus, None)).await?;
+    let args = (IF_UNSPEC, PROTO_INET, SCREEN_SHARING, "", 0u32);
+    let call = bus.call_method(Some(AVAHI), "/", Some("org.freedesktop.Avahi.Server"), "ServiceBrowserNew", &args);
+    let reply = within(ANSWER_TIME, call).await.context("Avahi isn't available")?;
     let path: zbus::zvariant::OwnedObjectPath = reply.body().deserialize()?;
     // Each Mac once per network interface it's seen on.
     let mut seen = BTreeMap::<(i32, String), Mac>::new();
@@ -239,15 +247,15 @@ async fn browse(s: &Shared) -> Result<()> {
 }
 
 async fn resolve(bus: &zbus::Connection, interface: i32, name: &str, kind: &str, domain: &str) -> Result<Mac> {
-    let reply = bus
-        .call_method(
-            Some("org.freedesktop.Avahi"),
-            "/",
-            Some("org.freedesktop.Avahi.Server"),
-            "ResolveService",
-            &(interface, PROTO_INET, name, kind, domain, PROTO_INET, 0u32),
-        )
-        .await?;
+    let args = (interface, PROTO_INET, name, kind, domain, PROTO_INET, 0u32);
+    let call = bus.call_method(
+        Some("org.freedesktop.Avahi"),
+        "/",
+        Some("org.freedesktop.Avahi.Server"),
+        "ResolveService",
+        &args,
+    );
+    let reply = within(ANSWER_TIME, call).await?;
     #[allow(clippy::type_complexity)]
     let (_, _, name, _, _, host, _, address, _port, _txt, _flags): (
         i32,
@@ -278,6 +286,16 @@ mod tests {
         for name in ["local", ".local", "local.", "my-mac.localdomain", "my-mac.example.com", "10.0.0.2", "mac"] {
             assert!(!is_local_name(name), "{name}");
         }
+    }
+
+    #[test]
+    fn waiting_for_an_answer_ends() {
+        let limit = Duration::from_millis(20);
+        let never = std::future::pending::<Result<()>>();
+        let e = async_io::block_on(within(limit, never)).unwrap_err();
+        assert_eq!(e.to_string(), "no answer within 20ms");
+        let answer = async { anyhow::Ok(1) };
+        assert_eq!(async_io::block_on(within(limit, answer)).unwrap(), 1);
     }
 
     /// Needs Avahi and a `.local` host on the network, named in
