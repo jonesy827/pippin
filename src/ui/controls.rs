@@ -59,7 +59,8 @@ pub(super) struct View<'a> {
     pub fullscreen: bool,
     pub captured: Option<Captured>,
     /// The touchscreen works as a trackpad rather than direct touch.
-    pub trackpad: bool,
+    /// `None` hides the button, until a touchscreen has been used.
+    pub trackpad: Option<bool>,
     /// Where to draw the pointer the touchscreen drives, in window pixels.
     pub touch_cursor: Option<(f32, f32)>,
 }
@@ -346,13 +347,15 @@ impl Controls {
                         actions.render_scale = Some(if view.half { 1.0 } else { 0.5 });
                     }
 
-                    let tip = if view.trackpad {
-                        "Touch: trackpad\nDrag a finger to move the pointer, tap to click.\nClick for direct touch."
-                    } else {
-                        "Touch: direct\nTap where you want to click; touch and move to drag.\nClick for trackpad mode."
-                    };
-                    if self.button(ui, "touch", view.trackpad, tip, trackpad).clicked() {
-                        actions.touch_mode = true;
+                    if let Some(on) = view.trackpad {
+                        let tip = if on {
+                            "Touch: trackpad\nDrag a finger to move the pointer, tap to click.\nClick for direct touch."
+                        } else {
+                            "Touch: direct\nTap where you want to click; touch and move to drag.\nClick for trackpad mode."
+                        };
+                        if self.button(ui, "touch", on, tip, trackpad).clicked() {
+                            actions.touch_mode = true;
+                        }
                     }
 
                     let fs = view.fullscreen;
@@ -658,7 +661,7 @@ mod display_tests {
             retina,
             fullscreen: false,
             captured: None,
-            trackpad: true,
+            trackpad: Some(true),
             touch_cursor: None,
         }
     }
@@ -717,6 +720,11 @@ mod display_tests {
                 ));
                 let mut r = Renderer::new(&instance, window.clone()).unwrap();
                 let w = &*window;
+                for _ in 0..2 {
+                    r.render(w, View { trackpad: None, ..view(true) });
+                }
+                assert!(r.controls.buttons.contains_key("half"));
+                assert!(!r.controls.buttons.contains_key("touch"), "no touch button before the first touch");
                 for _ in 0..2 {
                     r.render(w, view(true));
                 }

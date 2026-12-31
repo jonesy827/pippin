@@ -107,6 +107,11 @@ impl Touchpad {
                 }
                 self.fingers.insert(t.id, t.location);
                 self.max_fingers = self.max_fingers.max(self.fingers.len());
+                // A second finger rules out a double tap or drag, so the
+                // waiting tap clicks now, ahead of any scrolling.
+                if self.fingers.len() == 2 && !self.dragging && std::mem::take(&mut self.after_tap) {
+                    out.push(Action::Click(Button::Left));
+                }
             }
             TouchPhase::Moved => {
                 let Some(prev) = self.fingers.insert(t.id, t.location) else { return out };
@@ -124,7 +129,12 @@ impl Touchpad {
                         }
                     }
                     1 if self.max_fingers == 1 => {
-                        if self.after_tap && !self.dragging && self.travel > TAP_SLOP {
+                        // After a tap, hold still until the press, so the drag
+                        // grabs what the tap pointed at.
+                        if self.after_tap && !self.dragging {
+                            if self.travel <= TAP_SLOP {
+                                return out;
+                            }
                             self.dragging = true;
                             out.push(Action::Press);
                         }
@@ -145,9 +155,6 @@ impl Touchpad {
                 if self.dragging {
                     out.push(Action::Release);
                 } else if self.max_fingers >= 2 {
-                    if self.after_tap {
-                        out.push(Action::Click(Button::Left));
-                    }
                     if tap {
                         out.push(Action::Click(Button::Right));
                     }
@@ -161,7 +168,7 @@ impl Touchpad {
                 } else if tap {
                     self.pending_click = Some(now + DOUBLE_TAP);
                 } else if self.after_tap {
-                    // The second touch was a plain move: the first tap still clicks.
+                    // The second touch was held too long to be a tap: the first still clicks.
                     out.push(Action::Click(Button::Left));
                 }
                 self.dragging = false;
@@ -201,6 +208,35 @@ mod tests {
         let a = tp.handle(&touch(2, TouchPhase::Moved, 50.0, 0.0), t0);
         assert_eq!(a[0], Action::Press);
         assert_eq!(tp.handle(&touch(2, TouchPhase::Ended, 50.0, 0.0), t0), vec![Action::Release]);
+        assert_eq!(tp.deadline(), None);
+    }
+
+    #[test]
+    fn tap_then_drag_holds_still_until_the_press() {
+        let mut tp = Touchpad::default();
+        let t0 = Instant::now();
+        tp.handle(&touch(1, TouchPhase::Started, 0.0, 0.0), t0);
+        tp.handle(&touch(1, TouchPhase::Ended, 0.0, 0.0), t0);
+        tp.handle(&touch(2, TouchPhase::Started, 0.0, 0.0), t0);
+        assert!(tp.handle(&touch(2, TouchPhase::Moved, 10.0, 0.0), t0).is_empty());
+        assert!(tp.handle(&touch(2, TouchPhase::Moved, 20.0, 0.0), t0).is_empty());
+        assert_eq!(
+            tp.handle(&touch(2, TouchPhase::Moved, 30.0, 0.0), t0),
+            vec![Action::Press, Action::Move(10.0 * GAIN, 0.0)]
+        );
+    }
+
+    #[test]
+    fn tap_clicks_before_a_two_finger_scroll() {
+        let mut tp = Touchpad::default();
+        let t0 = Instant::now();
+        tp.handle(&touch(1, TouchPhase::Started, 0.0, 0.0), t0);
+        tp.handle(&touch(1, TouchPhase::Ended, 0.0, 0.0), t0);
+        assert!(tp.handle(&touch(2, TouchPhase::Started, 0.0, 0.0), t0).is_empty());
+        assert_eq!(tp.handle(&touch(3, TouchPhase::Started, 40.0, 0.0), t0), vec![Action::Click(Button::Left)]);
+        assert_eq!(tp.handle(&touch(2, TouchPhase::Moved, 0.0, 30.0), t0), vec![Action::Scroll(15.0)]);
+        assert!(tp.handle(&touch(2, TouchPhase::Ended, 0.0, 30.0), t0).is_empty());
+        assert!(tp.handle(&touch(3, TouchPhase::Ended, 40.0, 0.0), t0).is_empty());
         assert_eq!(tp.deadline(), None);
     }
 

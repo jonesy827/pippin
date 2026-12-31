@@ -122,7 +122,7 @@ When prompted in a terminal, `pippin` offers to save your password to the deskto
 A small handle rests at the top of the viewer. Point at it to expand the toolbar:
 
 * **½** streams at half resolution: a quarter of the pixels, so less bandwidth and softer text. On a 2× screen the Mac's layout is unchanged; on a 1× screen the Mac's desktop also appears twice as large.
-* **Touch** (the trackpad) switches the touchscreen between trackpad and direct touch. See [Touchscreens](#touchscreens).
+* **Touch** (the trackpad) switches the touchscreen between trackpad and direct touch. It appears after you first touch the screen. See [Touchscreens](#touchscreens).
 * **Fullscreen** toggles borderless fullscreen (also **Ctrl+Alt+Enter**).
 * **Capture input** (the padlock, also **Ctrl+Alt+G**) sends your desktop's own shortcuts, such as `Super` combinations, to the Mac and keeps the mouse in the window. **Ctrl+Alt+G** releases it again; so does switching to another window. Some desktops ask permission first or keep a few shortcuts; **ⓘ** shows if something isn't captured. On X11, release it before you leave: many screen lockers can't lock while input is captured.
 * **Restart** reconnects the session, even with `--no-reconnect`.
@@ -146,6 +146,8 @@ On a touchscreen, `pippin` turns touches into mouse input. It starts in trackpad
 The **Touch** button switches to direct touch: the pointer jumps to your finger, a tap clicks there at once, and touching then moving drags. Two fingers still right-click and scroll. Touches that start on the toolbar go to the toolbar.
 
 Touch doesn't move your desktop's own pointer, so `pippin` draws a small ring where clicks land. Using a mouse hides it.
+
+Trackpad mode needs Wayland. On X11 the pointer always jumps to your finger, so switch to direct touch there.
 
 ## Performance & Troubleshooting
 

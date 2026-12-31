@@ -100,6 +100,8 @@ struct App {
     /// The touchscreen moved the pointer last, so draw it ourselves: touch
     /// doesn't move the window system's cursor.
     touch_cursor: bool,
+    /// A touchscreen has been used, so the toolbar offers its button.
+    touch_seen: bool,
     touchpad: touchpad::Touchpad,
     buttons: u8,
     scroll_accum: f64,
@@ -292,6 +294,12 @@ impl App {
 
     /// A touchscreen event, used like a trackpad or a touchscreen (see `touchpad`).
     fn touch(&mut self, t: &Touch) {
+        // Wait for the finger to lift, so the new button doesn't shift the
+        // toolbar under it.
+        if !self.touch_seen && matches!(t.phase, TouchPhase::Ended | TouchPhase::Cancelled) {
+            self.touch_seen = true;
+            if let Some(w) = &self.window { w.request_redraw(); }
+        }
         if t.phase == TouchPhase::Started
             && let (Some(r), Some(w)) = (&self.renderer, &self.window)
             && r.controls.owns(w, t.location)
@@ -672,7 +680,7 @@ impl ApplicationHandler<Tagged> for App {
                         retina,
                         fullscreen: w.fullscreen().is_some(),
                         captured,
-                        trackpad: !self.touchpad.direct,
+                        trackpad: self.touch_seen.then_some(!self.touchpad.direct),
                         touch_cursor: self.cursor_pos.filter(|_| self.touch_cursor).map(|p| (p.x as f32, p.y as f32)),
                     };
                     let actions = r.render(w, view);
@@ -800,6 +808,7 @@ pub fn run(event_loop: &mut EventLoop<Tagged>, cfg: Config, opts: Options) -> Re
         resize_due: None,
         cursor_pos: None,
         touch_cursor: false,
+        touch_seen: false,
         touchpad: touchpad::Touchpad::default(),
         buttons: 0,
         scroll_accum: 0.0,
