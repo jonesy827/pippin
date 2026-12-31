@@ -106,7 +106,7 @@ When prompted in a terminal, `pippin` offers to save your password to the deskto
 |---|---|
 | `--dialog` | Always show the GUI connect dialog, even when run from a terminal or with a saved password. |
 | `--session share\|alt` | Share the active user's screen (default), or log into a separate background session. |
-| `--scale N` | Set display scale. Defaults to `2` on HiDPI screens, `1` otherwise. |
+| `--scale N` | Set display scale. Defaults to `2` on HiDPI screens, including fractional ones like 125% (scaled down to fit), and `1` otherwise. |
 | `--no-auto-resize` | Keep the Mac's display resolution fixed instead of resizing with the window. |
 | `--render-scale 0.5` | Stream at half resolution. Softens text slightly in exchange for a 75% bandwidth reduction; on a 1× display the Mac's desktop also appears twice as large. |
 | `--decoder <TYPE>` | Choose video decoder: `auto` (default), `cuda`, `vaapi`, or `software`. Use `--vaapi-device` to specify a render node. |
