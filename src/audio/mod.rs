@@ -93,7 +93,7 @@ pub struct Player {
 
 impl Player {
     /// Starts the output thread if audio can work at all: libfdk-aac loads
-    /// and there is an output device.
+    /// and decodes the host's format, and there is an output device.
     pub fn new() -> Result<Self> {
         aac::available()?;
         cpal::default_host().default_output_device().context("no audio output device")?;

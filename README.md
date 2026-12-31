@@ -19,7 +19,7 @@ Normally reserved for Mac-to-Mac connections, Apple's high-performance mode deli
 * **Host (Mac):** Apple Silicon running macOS Sonoma (14.0) or later.
 * **Client (Linux):** X11 or Wayland with a `wgpu`-supported GPU (Vulkan or OpenGL).
 * **Network:** IPv4 with UDP ports `5900` and `5901` open.
-* **Audio (Optional):** Install `libfdk-aac` (`pacman -S libfdk-aac`, `apt install libfdk-aac2`, or `dnf install fdk-aac`). Without it, `pippin` runs silently.
+* **Audio (Optional):** Install the full `libfdk-aac` (`pacman -S libfdk-aac`, `apt install libfdk-aac2` from Debian's `non-free`, or `dnf install fdk-aac` from RPM Fusion). The Mac sends AAC-ELD with SBR, which the stripped builds in Ubuntu 23.10 and later and in Fedora (`fdk-aac-free`) can't decode; there, build [fdk-aac](https://github.com/mstorsjo/fdk-aac) yourself. Without it, `pippin` runs silently.
 
 ## Quick Start
 
