@@ -515,6 +515,7 @@ impl Dialog {
                     gpu.egui.render(&mut pass, &jobs, &screen);
                 }
                 gpu.queue.submit(extra.into_iter().chain([enc.finish()]));
+                gpu.window.pre_present_notify();
                 gpu.queue.present(frame);
             }
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
