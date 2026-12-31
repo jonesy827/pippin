@@ -33,6 +33,14 @@ jobs:
       - run: cargo clippy --locked --all-targets
         if: matrix.toolchain == 'stable'
 
+  flatpak-sources:
+    name: flatpak crate list
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - name: Check that cargo-sources.json matches Cargo.lock
+        run: python3 packaging/flatpak/cargo-sources.py --check
+
   nix:
     name: nix build
     runs-on: ubuntu-24.04
