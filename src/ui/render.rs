@@ -37,11 +37,14 @@ fn vs(@builtin(vertex_index) i: u32) -> Out {
     return o;
 }
 
+// Neutral chroma is 128 in 8 bits, which a unorm texture reads as 128/255.
+const NEUTRAL: f32 = 128.0 / 255.0;
+
 // BT.709, full range.
 fn rgb_at(i: Out) -> vec4<f32> {
     let y = textureSample(y_tex, samp, i.uv)[y_ch];
-    let cb = textureSample(u_tex, samp, i.uv)[u_ch] - 0.5;
-    let cr = textureSample(v_tex, samp, i.uv)[v_ch] - 0.5;
+    let cb = textureSample(u_tex, samp, i.uv)[u_ch] - NEUTRAL;
+    let cr = textureSample(v_tex, samp, i.uv)[v_ch] - NEUTRAL;
     let rgb = vec3<f32>(
         y + 1.5748 * cr,
         y - 0.187324 * cb - 0.468124 * cr,
