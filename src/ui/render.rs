@@ -156,18 +156,37 @@ impl Renderer {
         .context("creating GPU device")?;
 
         let caps = surface.get_capabilities(&adapter);
-        // An 8-bit format; float formats would be treated as linear light.
+        // Prefer a non-sRGB 8-bit format: the shader outputs gamma-encoded
+        // RGB, so an sRGB target would encode it twice. GLES surfaces
+        // (winit under Wayland/X11) only offer non-sRGB formats and don't
+        // support SURFACE_VIEW_FORMATS, so no view format is needed there.
         let format = caps
             .formats
             .iter()
             .copied()
             .find(|f| {
-                matches!(f.remove_srgb_suffix(), wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Rgba8Unorm)
+                !f.is_srgb()
+                    && matches!(f.remove_srgb_suffix(), wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Rgba8Unorm)
+            })
+            .or_else(|| {
+                caps.formats.iter().copied().find(|f| {
+                    matches!(f.remove_srgb_suffix(), wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Rgba8Unorm)
+                })
             })
             .unwrap_or(caps.formats[0]);
-        // The shader outputs gamma-encoded RGB already; render through a
-        // non-sRGB view so it isn't encoded twice.
+        // Render through a non-sRGB view of the target unless the adapter
+        // can't re-view surface textures (GLES lacks SURFACE_VIEW_FORMATS).
         let view_format = format.remove_srgb_suffix();
+        let surface_view_formats = if view_format != format
+            && adapter
+                .get_downlevel_capabilities()
+                .flags
+                .contains(wgpu::DownlevelFlags::SURFACE_VIEW_FORMATS)
+        {
+            vec![view_format]
+        } else {
+            vec![]
+        };
         let present_mode = if caps.present_modes.contains(&wgpu::PresentMode::Mailbox) {
             wgpu::PresentMode::Mailbox
         } else {
@@ -182,7 +201,7 @@ impl Renderer {
             desired_maximum_frame_latency: 1,
             alpha_mode: caps.alpha_modes[0],
             color_space: wgpu::SurfaceColorSpace::Auto,
-            view_formats: if view_format != format { vec![view_format] } else { vec![] },
+            view_formats: surface_view_formats,
         };
         surface.configure(&device, &config);
 

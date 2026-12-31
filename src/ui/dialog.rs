@@ -434,17 +434,36 @@ impl Dialog {
         }))
         .context("creating GPU device")?;
         let caps = surface.get_capabilities(&adapter);
+        // egui blends in gamma space and wants a non-sRGB target. GLES
+        // surfaces (winit under Wayland/X11) only offer non-sRGB formats
+        // and don't support SURFACE_VIEW_FORMATS, so prefer one directly.
         let format = caps
             .formats
             .iter()
             .copied()
             .find(|f| {
-                matches!(f.remove_srgb_suffix(), wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Rgba8Unorm)
+                !f.is_srgb()
+                    && matches!(f.remove_srgb_suffix(), wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Rgba8Unorm)
+            })
+            .or_else(|| {
+                caps.formats
+                    .iter()
+                    .copied()
+                    .find(|f| matches!(f.remove_srgb_suffix(), wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Rgba8Unorm))
             })
             .or_else(|| caps.formats.first().copied())
             .context("the dialog surface supports no formats")?;
-        // egui blends in gamma space and wants a non-sRGB target.
         let view_format = format.remove_srgb_suffix();
+        let surface_view_formats = if view_format != format
+            && adapter
+                .get_downlevel_capabilities()
+                .flags
+                .contains(wgpu::DownlevelFlags::SURFACE_VIEW_FORMATS)
+        {
+            vec![view_format]
+        } else {
+            vec![]
+        };
         let config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             format,
@@ -454,7 +473,7 @@ impl Dialog {
             desired_maximum_frame_latency: 2,
             alpha_mode: *caps.alpha_modes.first().context("the dialog surface supports no alpha modes")?,
             color_space: wgpu::SurfaceColorSpace::Auto,
-            view_formats: if view_format != format { vec![view_format] } else { vec![] },
+            view_formats: surface_view_formats,
         };
         surface.configure(&device, &config);
         let egui = egui_wgpu::Renderer::new(&device, view_format, Default::default());
