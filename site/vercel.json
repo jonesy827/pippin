@@ -1,0 +1,22 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "redirects": [
+    {
+      "source": "/index.html",
+      "destination": "https://getpippin.dev/",
+      "permanent": true
+    },
+    {
+      "source": "/",
+      "has": [{ "type": "host", "value": "www.getpippin.dev" }],
+      "destination": "https://getpippin.dev/",
+      "permanent": true
+    },
+    {
+      "source": "/:path*",
+      "has": [{ "type": "host", "value": "www.getpippin.dev" }],
+      "destination": "https://getpippin.dev/:path*",
+      "permanent": true
+    }
+  ]
+}
