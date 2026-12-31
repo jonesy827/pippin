@@ -239,6 +239,8 @@ pub struct Shared {
     /// since the video receiver last logged it.
     recovered_damaged: AtomicU32,
     canvas: Mutex<Option<(u32, u32)>>,
+    /// The host's displays, from its last layout (pixels, top-left at 0, 0).
+    displays: Mutex<Vec<crate::proto::messages::DisplayRect>>,
     /// The control connection while the handshake runs, for shutdown().
     connecting: Mutex<Option<TcpStream>>,
     /// Clones of the media sockets, so shutdown() can wake their readers.
@@ -280,6 +282,17 @@ impl Shared {
     }
 }
 
+/// Where the streamed display sits in the host's layout: the first display
+/// the size of the canvas. The answer doesn't say which display it streams,
+/// and with one display, or none matching, it's the origin.
+fn streamed_origin(displays: &[crate::proto::messages::DisplayRect], canvas: Option<(u32, u32)>) -> (u16, u16) {
+    let Some((w, h)) = canvas else { return (0, 0) };
+    displays
+        .iter()
+        .find(|d| (u32::from(d.w), u32::from(d.h)) == (w, h))
+        .map_or((0, 0), |d| (d.x, d.y))
+}
+
 /// Handle used by the UI. Cheap to clone.
 #[derive(Clone)]
 pub struct Session {
@@ -308,6 +321,7 @@ impl Session {
             rtt: Mutex::new(None),
             recovered_damaged: AtomicU32::new(0),
             canvas: Mutex::new(None),
+            displays: Mutex::new(Vec::new()),
             connecting: Mutex::new(None),
             udp: Mutex::new(Vec::new()),
             op: cfg.op.clone(),
@@ -361,6 +375,10 @@ impl Session {
     /// Pointer position in canvas pixels plus the RFB button mask.
     pub fn pointer(&self, buttons: u8, x: u16, y: u16) {
         if let Some(c) = self.control() {
+            // The host takes positions across all its displays; the canvas
+            // is the one display it streams.
+            let (ox, oy) = streamed_origin(&self.shared.displays.lock(), *self.shared.canvas.lock());
+            let (x, y) = (x.saturating_add(ox), y.saturating_add(oy));
             c.send(&messages::encrypted_pointer_event(&c.record_key, buttons, x, y));
         }
     }
@@ -711,5 +729,31 @@ fn video_watchdog(shared: Arc<Shared>, host: Ipv4Addr, answered: bool, resumed: 
 impl Shared {
     pub(crate) fn is_stopped(&self) -> bool {
         self.stopped()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::proto::messages::DisplayRect;
+
+    fn rect(id: u32, x: u16, y: u16, w: u16, h: u16) -> DisplayRect {
+        DisplayRect { id, x, y, w, h }
+    }
+
+    #[test]
+    fn pointer_lands_on_the_streamed_display() {
+        // A Mac mini with a 3200x1800 display at the left and a 4K one,
+        // which it streams, to its right.
+        let displays = [rect(3, 3200, 0, 3840, 2160), rect(11, 0, 0, 3200, 1800)];
+        assert_eq!(streamed_origin(&displays, Some((3840, 2160))), (3200, 0));
+        assert_eq!(streamed_origin(&displays, Some((3200, 1800))), (0, 0));
+        // Nothing matches, or nothing is known yet: the origin.
+        assert_eq!(streamed_origin(&displays, Some((1920, 1080))), (0, 0));
+        assert_eq!(streamed_origin(&displays, None), (0, 0));
+        assert_eq!(streamed_origin(&[], Some((3840, 2160))), (0, 0));
+        // Two of the same size: the first listed.
+        let twins = [rect(1, 3840, 0, 3840, 2160), rect(2, 0, 0, 3840, 2160)];
+        assert_eq!(streamed_origin(&twins, Some((3840, 2160))), (3840, 0));
     }
 }

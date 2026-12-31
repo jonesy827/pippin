@@ -208,6 +208,7 @@ impl ControlReader {
         // at 1x) also stops the encoder, so the points count too.
         let changed = self.backing.is_some_and(|b| b != (l.scaled, l.backing));
         self.backing = Some((l.scaled, l.backing));
+        *self.shared.displays.lock() = l.displays.clone();
         if changed {
             // The encoder stops after a geometry change until the media
             // session is offered again.
