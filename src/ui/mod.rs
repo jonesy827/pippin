@@ -236,18 +236,8 @@ impl App {
         }
     }
 
-    fn backing_scale(&self, scale_factor: f64) -> f64 {
-        self.opts.scale.unwrap_or(if scale_factor >= 1.5 { 2.0 } else { 1.0 })
-    }
-
     fn display_request(&self, size: PhysicalSize<u32>, scale_factor: f64) -> DisplayRequest {
-        let scale = self.backing_scale(scale_factor);
-        // Fewer backing pixels, and we scale up the Mac's smaller picture. At
-        // 2× the Mac keeps its layout and renders at 1×. macOS doesn't render
-        // below 1×, so at 1× it gets a smaller desktop instead.
-        let r = self.cfg.op.lock().render_scale;
-        let px = |v: u32| (v as f64 * r).round() as u32;
-        DisplayRequest::for_pixels(px(size.width), px(size.height), (scale * r).max(1.0))
+        display_request(size, scale_factor, self.cfg.op.lock().render_scale, self.opts.scale)
     }
 
     fn send_resize(&mut self) {
@@ -498,6 +488,38 @@ impl App {
     }
 }
 
+/// The Mac's backing scale for a window: `--scale` if given, else 2× on any
+/// HiDPI screen and 1× otherwise. macOS renders only at whole scales, so a
+/// fractional screen (1.25, 1.5) gets 2× and the picture is scaled down to
+/// fit, as macOS does for its own "looks like" resolutions. Where 2× would
+/// pass the host's backing cap, 1× keeps the desktop's size and the picture
+/// is scaled up instead.
+fn backing_scale(size: PhysicalSize<u32>, scale_factor: f64, render_scale: f64, scale: Option<f64>) -> f64 {
+    if let Some(s) = scale {
+        return s;
+    }
+    if scale_factor <= 1.0 {
+        return 1.0;
+    }
+    let (max_w, max_h) = DisplayRequest::MAX_BACKING;
+    let at_2x = |v: u32| v as f64 * render_scale * 2.0 / scale_factor;
+    if at_2x(size.width) <= max_w as f64 && at_2x(size.height) <= max_h as f64 { 2.0 } else { 1.0 }
+}
+
+/// The display to ask the Mac for so its desktop is as big, in points, as
+/// the window is in the desktop's logical pixels: one point per logical
+/// pixel, or per `--scale` window pixels when it's given.
+fn display_request(size: PhysicalSize<u32>, scale_factor: f64, render_scale: f64, scale: Option<f64>) -> DisplayRequest {
+    let backing = backing_scale(size, scale_factor, render_scale, scale);
+    let logical = scale.unwrap_or(scale_factor.max(1.0));
+    // `render_scale` asks for fewer backing pixels, and we scale up the
+    // Mac's smaller picture. At 2× the Mac keeps its layout and renders at
+    // 1×. macOS doesn't render below 1×, so at 1× it gets a smaller desktop
+    // instead.
+    let px = |v: u32| (v as f64 * render_scale * backing / logical).round() as u32;
+    DisplayRequest::for_pixels(px(size.width), px(size.height), (backing * render_scale).max(1.0))
+}
+
 /// Another key still holds `keysym` down on the host: `--map` can give two
 /// local keys the same one.
 fn held(pressed: &HashMap<KeyCode, u32>, keysym: u32) -> bool {
@@ -671,7 +693,9 @@ impl ApplicationHandler<Tagged> for App {
                     }
                 }
                 let decoder = self.session.as_ref().map_or("", Session::decoder);
-                let retina = self.window.as_ref().is_some_and(|w| self.backing_scale(w.scale_factor()) >= 2.0);
+                let retina = self.window.as_ref().is_some_and(|w| {
+                    backing_scale(w.inner_size(), w.scale_factor(), self.cfg.op.lock().render_scale, self.opts.scale) >= 2.0
+                });
                 let connected = self.connected();
                 let captured = self.capture.captured();
                 if let (Some(r), Some(w)) = (&mut self.renderer, &self.window) {
@@ -847,5 +871,46 @@ mod tests {
         assert!(held(&pressed, keymap::XK_SUPER_L));
         pressed.remove(&KeyCode::SuperLeft);
         assert!(!held(&pressed, keymap::XK_SUPER_L));
+    }
+
+    /// (points, backing pixels) asked for.
+    fn ask(w: u32, h: u32, scale_factor: f64, render_scale: f64, scale: Option<f64>) -> ((u32, u32), (u32, u32)) {
+        let r = display_request(PhysicalSize::new(w, h), scale_factor, render_scale, scale);
+        ((r.width, r.height), r.backing())
+    }
+
+    #[test]
+    fn whole_scales_map_one_point_to_one_logical_pixel() {
+        assert_eq!(ask(1600, 900, 1.0, 1.0, None), ((1600, 900), (1600, 900)));
+        assert_eq!(ask(3200, 1800, 2.0, 1.0, None), ((1600, 900), (3200, 1800)));
+        // Half resolution: the same layout at 1× on a 2× screen, a smaller
+        // desktop on a 1× one.
+        assert_eq!(ask(3200, 1800, 2.0, 0.5, None), ((1600, 900), (1600, 900)));
+        assert_eq!(ask(1600, 900, 1.0, 0.5, None), ((800, 450), (800, 450)));
+    }
+
+    #[test]
+    fn fractional_scales_render_at_2x_and_keep_the_logical_size() {
+        // 1600×900 logical at 125%: the Mac renders 3200×1800 for a
+        // 2000×1125 window, scaled down to fit.
+        assert_eq!(ask(2000, 1125, 1.25, 1.0, None), ((1600, 900), (3200, 1800)));
+        assert_eq!(ask(2400, 1350, 1.5, 1.0, None), ((1600, 900), (3200, 1800)));
+        // Half resolution renders at 1× and keeps the layout.
+        assert_eq!(ask(2000, 1125, 1.25, 0.5, None), ((1600, 900), (1600, 900)));
+    }
+
+    #[test]
+    fn past_the_backing_cap_fractional_scales_fall_back_to_1x() {
+        // A full 4K screen at 125%: 2× would be 6144×3456.
+        assert_eq!(ask(3840, 2160, 1.25, 1.0, None), ((3072, 1728), (3072, 1728)));
+        // A full 1440p screen at 125%: 2× would be 4096×2304.
+        assert_eq!(ask(2560, 1440, 1.25, 1.0, None), ((2048, 1152), (2048, 1152)));
+        assert!(backing_scale(PhysicalSize::new(2400, 1350), 1.25, 1.0, None) == 2.0);
+    }
+
+    #[test]
+    fn explicit_scale_is_kept() {
+        assert_eq!(ask(2000, 1124, 1.25, 1.0, Some(1.0)), ((2000, 1124), (2000, 1124)));
+        assert_eq!(ask(2000, 1124, 1.25, 1.0, Some(2.0)), ((1000, 562), (2000, 1124)));
     }
 }

@@ -19,7 +19,7 @@ Normally reserved for Mac-to-Mac connections, Apple's high-performance mode deli
 * **Host (Mac):** Apple Silicon running macOS Sonoma (14.0) or later.
 * **Client (Linux):** X11 or Wayland with a `wgpu`-supported GPU (Vulkan or OpenGL).
 * **Network:** IPv4 with UDP ports `5900` and `5901` open.
-* **Audio (Optional):** Install `libfdk-aac` (`pacman -S libfdk-aac`, `apt install libfdk-aac2`, or `dnf install fdk-aac`). Without it, `pippin` runs silently.
+* **Audio (Optional):** Install the full `libfdk-aac` (`pacman -S libfdk-aac`, `apt install libfdk-aac2` from Debian's `non-free`, or `dnf install fdk-aac` from RPM Fusion). The Mac sends AAC-ELD with SBR, which the stripped builds in Ubuntu 23.10 and later and in Fedora (`fdk-aac-free`) can't decode; there, build [fdk-aac](https://github.com/mstorsjo/fdk-aac) yourself. Without it, `pippin` runs silently.
 
 ## Quick Start
 
@@ -106,7 +106,7 @@ When prompted in a terminal, `pippin` offers to save your password to the deskto
 |---|---|
 | `--dialog` | Always show the GUI connect dialog, even when run from a terminal or with a saved password. |
 | `--session share\|alt` | Share the active user's screen (default), or log into a separate background session. |
-| `--scale N` | Set display scale. Defaults to `2` on HiDPI screens, `1` otherwise. |
+| `--scale N` | Set display scale. Defaults to `2` on HiDPI screens, including fractional ones like 125% (scaled down to fit), and `1` otherwise. |
 | `--no-auto-resize` | Keep the Mac's display resolution fixed instead of resizing with the window. |
 | `--render-scale 0.5` | Stream at half resolution. Softens text slightly in exchange for a 75% bandwidth reduction; on a 1× display the Mac's desktop also appears twice as large. |
 | `--decoder <TYPE>` | Choose video decoder: `auto` (default), `cuda`, `vaapi`, or `software`. Use `--vaapi-device` to specify a render node. |

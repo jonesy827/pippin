@@ -90,7 +90,7 @@ struct Cli {
     #[arg(long, value_parser = parse_size, default_value = "1600x900")]
     size: (u32, u32),
     /// Backing scale for the virtual display (1 = flat, 2 = Retina).
-    /// Defaults to 2 on HiDPI screens, else 1.
+    /// Defaults to 2 on HiDPI screens, fractional ones included, else 1.
     #[arg(long)]
     scale: Option<f64>,
     /// Fraction of the window's pixels the Mac renders and streams; the

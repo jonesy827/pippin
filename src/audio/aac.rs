@@ -76,9 +76,11 @@ fn lib() -> Result<&'static Lib> {
         .map_err(|e| anyhow!("libfdk-aac is needed for audio ({e})"))
 }
 
-/// Whether libfdk-aac can be loaded.
+/// Whether libfdk-aac can be loaded and decodes the host's format. Stripped
+/// builds (Ubuntu's libfdk-aac2, Fedora's fdk-aac-free) load but leave out
+/// SBR, so they're caught here, before the Mac is asked to send sound.
 pub fn available() -> Result<()> {
-    lib().map(drop)
+    Decoder::new().map(drop)
 }
 
 /// One stream's decoder state.
@@ -107,7 +109,13 @@ impl Decoder {
             let err = (lib.config_raw)(handle, &mut ptr, &len);
             if err != AAC_DEC_OK {
                 (lib.close)(handle);
-                return Err(anyhow!("aacDecoder_ConfigRaw: {err:#x}"));
+                // With this fixed config, the one known cause is a build
+                // without SBR, which rejects it with AAC_DEC_UNKNOWN (0x5).
+                return Err(anyhow!(
+                    "this libfdk-aac can't decode the Mac's audio (AAC-ELD with SBR); \
+                     stripped builds such as Ubuntu's libfdk-aac2 or Fedora's fdk-aac-free \
+                     leave SBR out, so install the full fdk-aac (aacDecoder_ConfigRaw: {err:#x})"
+                ));
             }
             Ok(Self { lib, handle, out: vec![0; OUT_SAMPLES] })
         }
@@ -169,9 +177,12 @@ mod tests {
 
     #[test]
     fn decodes_silence_units() {
-        let Ok(mut dec) = Decoder::new() else {
-            eprintln!("libfdk-aac not installed; skipping");
-            return;
+        let mut dec = match Decoder::new() {
+            Ok(dec) => dec,
+            Err(e) => {
+                eprintln!("skipping: {e:#}");
+                return;
+            }
         };
         for _ in 0..3 {
             let pcm = dec.decode(&[0; 4]).unwrap();
