@@ -718,10 +718,17 @@ mod display_tests {
                 r.render(w, view(true));
                 let soon = Instant::now() + Duration::from_millis(100);
                 assert!(r.controls.repaint_at.is_some_and(|t| t < soon), "egui hides a new message until its second frame");
-                for _ in 0..3 {
+                // egui keeps smoothing the wheel event above for a while and
+                // redraws until it's done, so wait for it rather than count frames.
+                let give_up = Instant::now() + Duration::from_secs(2);
+                let settled = loop {
                     r.render(w, view(true));
-                }
-                let settled = r.controls.repaint_at.expect("a message should schedule its own removal");
+                    let t = r.controls.repaint_at.expect("a message should schedule its own removal");
+                    if t > Instant::now() + Duration::from_secs(1) || Instant::now() > give_up {
+                        break t;
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                };
                 assert!(settled > Instant::now() + Duration::from_secs(1), "a shown message shouldn't keep redrawing");
                 r.controls.toast.as_mut().unwrap().1 = Instant::now();
                 r.render(w, view(true));
