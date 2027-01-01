@@ -8,7 +8,6 @@
 //!   first record carries the 16-byte header.
 
 use std::io::{Read, Write};
-use std::time::{Duration, Instant};
 
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
@@ -19,17 +18,8 @@ const HEADER_LEN: usize = 16;
 const UTF8_TEXT: &str = "public.utf8-plain-text";
 const PNG: &str = "public.png";
 const TIFF: &str = "public.tiff";
-/// A copied file. Only ever points at a path on the host: this protocol has no
-/// way to move the bytes, so the best the client can do is say so.
-const FILE_URL: &str = "public.file-url";
-/// Refuse to inflate pasteboards beyond this size.
-const MAX_INFLATED: u64 = 64 << 20;
-/// Refuse to buffer more compressed pasteboard than this. The length field is
-/// a u32, so without a cap a broken host could make us allocate gigabytes.
-pub const MAX_PASTEBOARD: usize = 64 << 20;
-/// A partially received pasteboard older than this is abandoned: a single lost
-/// record would otherwise wedge the control channel forever.
-const REASSEMBLY_TIMEOUT: Duration = Duration::from_secs(5);
+/// Bound both the compressed payload and the inflated archive on receive.
+const MAX_RECEIVE: usize = 64 << 20;
 
 pub fn enable_auto_pasteboard() -> Vec<u8> {
     vec![0x15, 0, 0, 1, 0, 0, 0, 0]
@@ -77,62 +67,46 @@ fn send_items(items: &[(&str, &[u8])]) -> Vec<u8> {
 
 /// Stitches multi-record 0x1f messages back together.
 ///
-/// A pasteboard is one logical message split across as many records as its
-/// compressed size needs; only the first record carries the 16-byte header.
-/// Both directions use the same shape, which is what lets the client send a
-/// large pasteboard by splitting it the same way (see `Control::send_chunked`).
+/// Continuations have no type tag. Even when discarding a pasteboard we must
+/// consume its declared payload before dispatch can look for another message.
 #[derive(Default)]
 pub struct Reassembler {
     buf: Vec<u8>,
-    expected: usize,
-    started: Option<Instant>,
+    /// Payload bytes still to consume. An empty buffer with bytes remaining
+    /// means we are skipping, without allocating space for the payload.
+    remaining: usize,
 }
 
 impl Reassembler {
     pub fn in_progress(&self) -> bool {
-        !self.buf.is_empty()
+        self.remaining != 0 || !self.buf.is_empty()
     }
 
-    fn reset(&mut self) {
-        self.buf.clear();
-        self.expected = 0;
-        self.started = None;
-    }
-
-    /// Feeds one record body. Returns the complete message once all of its
-    /// compressed payload has arrived.
-    pub fn feed(&mut self, msg: &[u8]) -> Option<Vec<u8>> {
-        if self.in_progress() && self.started.is_some_and(|t| t.elapsed() > REASSEMBLY_TIMEOUT) {
-            // Its remaining records never arrived (one may have been dropped
-            // for a bad MAC). Holding on would make dispatch treat every later
-            // control message as a continuation and stall the picture.
-            tracing::warn!(
-                "abandoning incomplete pasteboard after {} of {} bytes",
-                self.buf.len(),
-                self.expected
-            );
-            self.reset();
+    /// Feed one record body, including any part of the header it carries.
+    pub fn feed(&mut self, mut msg: &[u8]) -> Option<Vec<u8>> {
+        if self.remaining == 0 {
+            if self.buf.is_empty() && msg.first() != Some(&0x1f) {
+                return None;
+            }
+            let n = msg.len().min(HEADER_LEN - self.buf.len());
+            self.buf.extend_from_slice(&msg[..n]);
+            if self.buf.len() < HEADER_LEN {
+                return None;
+            }
+            msg = &msg[n..];
+            self.remaining = be32(&self.buf, 12) as usize;
+            if self.remaining > MAX_RECEIVE || be32(&self.buf, 8) as usize > MAX_RECEIVE {
+                tracing::warn!("skipping oversized pasteboard (limit {MAX_RECEIVE} bytes)");
+                self.buf.clear();
+            }
         }
+        let n = msg.len().min(self.remaining);
+        self.remaining -= n;
         if self.buf.is_empty() {
-            if msg.len() < HEADER_LEN || msg[0] != 0x1f {
-                return None;
-            }
-            let compressed = be32(msg, 12) as usize;
-            if compressed > MAX_PASTEBOARD {
-                tracing::warn!("pasteboard too large ({compressed} compressed bytes, limit {MAX_PASTEBOARD}); dropped");
-                return None;
-            }
-            self.expected = HEADER_LEN + compressed;
-            self.started = Some(Instant::now());
+            return None;
         }
-        self.buf.extend_from_slice(msg);
-        if self.buf.len() >= self.expected {
-            let mut full = std::mem::take(&mut self.buf);
-            full.truncate(self.expected);
-            self.reset();
-            return Some(full);
-        }
-        None
+        self.buf.extend_from_slice(&msg[..n]);
+        (self.remaining == 0).then(|| std::mem::take(&mut self.buf))
     }
 }
 
@@ -180,14 +154,10 @@ pub enum Content {
     Text(String),
     /// Encoded image bytes, still in the host's format.
     Image { tiff: bool, data: Vec<u8> },
-    /// The host copied a file: its URL, which names a path on the host.
-    /// There is no channel to move the bytes, so this is reported, not synced.
-    File(String),
 }
 
 /// Decodes a complete 0x1f message. Text wins over images, since rich text
-/// copies often carry a rendered picture alongside; both win over a file URL,
-/// because a usable flavor beats an unusable path.
+/// copies often carry a rendered picture alongside.
 pub fn content_from_message(full: &[u8]) -> Option<Content> {
     if full.len() < HEADER_LEN {
         return None;
@@ -196,12 +166,15 @@ pub fn content_from_message(full: &[u8]) -> Option<Content> {
     let mut raw = Vec::new();
     // A sync-flushed stream has no end marker; read until input runs out and
     // keep whatever inflated cleanly.
-    let mut dec = flate2::read::ZlibDecoder::new(compressed).take(MAX_INFLATED);
-    if let Err(e) = dec.read_to_end(&mut raw)
-        && raw.is_empty() {
-            tracing::warn!("clipboard inflate failed: {e}");
-            return None;
-        }
+    let mut dec = flate2::read::ZlibDecoder::new(compressed).take(MAX_RECEIVE as u64 + 1);
+    if dec.read_to_end(&mut raw).is_err() && raw.is_empty() {
+        tracing::warn!("clipboard inflate failed");
+        return None;
+    }
+    if raw.len() > MAX_RECEIVE {
+        tracing::warn!("inflated pasteboard exceeds {MAX_RECEIVE} bytes");
+        return None;
+    }
     let mut items = parse_items(&raw)?;
     if let Some(text) = text_from_items(&items) {
         return Some(Content::Text(text));
@@ -211,13 +184,7 @@ pub fn content_from_message(full: &[u8]) -> Option<Content> {
             return Some(Content::Image { tiff, data: items.swap_remove(i).data });
         }
     }
-    if let Some(i) = items.iter().find(|i| i.uti == FILE_URL) {
-        return Some(Content::File(String::from_utf8_lossy(&i.data).into_owned()));
-    }
-    tracing::debug!(
-        utis = ?items.iter().map(|i| i.uti.as_str()).collect::<Vec<_>>(),
-        "pasteboard has no text or image flavor"
-    );
+    tracing::debug!("pasteboard has no text or image flavor");
     None
 }
 
@@ -226,7 +193,7 @@ pub fn content_from_message(full: &[u8]) -> Option<Content> {
 pub fn text_from_message(full: &[u8]) -> Option<String> {
     match content_from_message(full)? {
         Content::Text(t) => Some(t),
-        Content::Image { .. } | Content::File(_) => None,
+        Content::Image { .. } => None,
     }
 }
 
@@ -291,39 +258,45 @@ mod tests {
     }
 
     #[test]
-    fn oversized_pasteboard_header_is_rejected() {
+    fn oversized_pasteboard_is_drained_without_buffering() {
         let mut msg = vec![0x1f, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
         msg.extend_from_slice(&u32::MAX.to_be_bytes());
         msg.extend_from_slice(&[0u8; 8]);
         let mut r = Reassembler::default();
         assert!(r.feed(&msg).is_none());
-        // Nothing is buffered, so the next message is parsed normally.
-        assert!(!r.in_progress());
-        assert_eq!(r.expected, 0);
+        assert!(r.in_progress());
+        assert!(r.buf.is_empty());
+        // Even a continuation that looks like a complete paste isn't a new message.
+        assert!(r.feed(&send_text("still payload")).is_none());
+        assert!(r.in_progress());
+        assert!(r.buf.is_empty());
     }
 
     #[test]
-    fn stalled_pasteboard_is_abandoned() {
-        // Poorly compressible on purpose, so the message spans many records.
-        let mut x: u32 = 0x1234_5678;
-        let text: String = (0..4000)
-            .map(|_| {
-                x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-                char::from(b'!' + (x >> 24) as u8 % 90)
-            })
-            .collect();
-        let msg = send_text(&text);
-        assert!(msg.len() > 1400, "message must span several records");
+    fn discarding_ends_at_the_declared_length() {
+        let mut msg = send_text("too large to inflate");
+        msg[8..12].copy_from_slice(&u32::MAX.to_be_bytes());
         let mut r = Reassembler::default();
-        assert!(r.feed(&msg[..700]).is_none());
+        assert!(r.feed(&msg[..HEADER_LEN + 2]).is_none());
+        assert!(r.buf.is_empty());
+        assert!(r.feed(&msg[HEADER_LEN + 2..msg.len() - 1]).is_none());
         assert!(r.in_progress());
-        // The rest of its records were lost; time passes.
-        r.started = Some(Instant::now() - REASSEMBLY_TIMEOUT - Duration::from_secs(1));
-        assert!(r.feed(&[0x00, 0, 0, 0]).is_none());
-        assert!(!r.in_progress(), "stalled pasteboard must not swallow control messages");
-        // A later, complete pasteboard still gets through.
-        let full = r.feed(&msg).expect("complete");
-        assert_eq!(text_from_message(&full).as_deref(), Some(text.as_str()));
+        assert!(r.feed(&msg[msg.len() - 1..]).is_none());
+        assert!(!r.in_progress());
+        let next = send_text("next");
+        assert_eq!(r.feed(&next), Some(next));
+    }
+
+    #[test]
+    fn a_short_first_record_keeps_its_continuations() {
+        let msg = send_text("across a header boundary");
+        for split in 1..msg.len() {
+            let mut r = Reassembler::default();
+            assert!(r.feed(&msg[..split]).is_none());
+            assert!(r.in_progress());
+            assert_eq!(r.feed(&msg[split..]).as_deref(), Some(msg.as_slice()));
+            assert!(!r.in_progress());
+        }
     }
 
     /// The client sends a large pasteboard by splitting it into records of at
@@ -333,15 +306,9 @@ mod tests {
     fn split_at_record_limit_reassembles() {
         // Incompressible on purpose: the point is a pasteboard whose *encoded*
         // size needs several records, not one that zlib squeezes into one.
-        let mut x: u64 = 0x9E37_79B9_7F4A_7C15;
-        let png: Vec<u8> = (0..200_000)
-            .map(|_| {
-                x ^= x << 13;
-                x ^= x >> 7;
-                x ^= x << 17;
-                x as u8
-            })
-            .collect();
+        use rand::{RngCore, SeedableRng};
+        let mut png = vec![0; 200_000];
+        rand::rngs::StdRng::seed_from_u64(42).fill_bytes(&mut png);
         let msg = send_png(&png);
         assert!(msg.len() > crate::proto::record::MAX_MESSAGE, "must need several records");
         let mut r = Reassembler::default();
@@ -358,12 +325,10 @@ mod tests {
     }
 
     #[test]
-    fn file_url_is_reported_not_synced() {
-        let url = "file:///Users/example/Desktop/report.pdf";
-        let msg = send_items(&[(FILE_URL, url.as_bytes())]);
-        assert_eq!(content_from_message(&msg), Some(Content::File(url.into())));
-        // An image flavor still wins, because it can actually be shown.
-        let msg = send_items(&[(FILE_URL, url.as_bytes()), (PNG, b"\x89PNG")]);
+    fn unsupported_flavors_are_ignored() {
+        let other = ("com.example.other", b"opaque".as_slice());
+        assert_eq!(content_from_message(&send_items(&[other])), None);
+        let msg = send_items(&[other, (PNG, b"\x89PNG")]);
         assert_eq!(content_from_message(&msg), Some(Content::Image { tiff: false, data: b"\x89PNG".to_vec() }));
     }
 }

@@ -75,6 +75,12 @@ impl ControlReader {
         loop {
             match opener.read(stream) {
                 Ok(Opened::Message(msg)) => self.dispatch(&msg),
+                // We can't count the missing bytes of a rejected continuation.
+                // A fresh connection is the only reliable message boundary.
+                Ok(Opened::BadMac) if self.clipboard.in_progress() => {
+                    return Err(anyhow::anyhow!("lost a pasteboard record")
+                        .context(crate::errors::Failure::ConnectionLost));
+                }
                 Ok(Opened::BadMac) => tracing::debug!("dropped control record with bad MAC"),
                 Err(e) if self.shared.stopped() => {
                     tracing::debug!("control reader stopping: {e}");
@@ -107,7 +113,6 @@ impl ControlReader {
                         clipboard::Content::Image { tiff, data } => {
                             tracing::debug!("remote clipboard: {} image, {} bytes", if *tiff { "tiff" } else { "png" }, data.len())
                         }
-                        clipboard::Content::File(url) => tracing::debug!("remote clipboard: file {url}"),
                     }
                     let _ = self.clipboard_out.send(content);
                 }

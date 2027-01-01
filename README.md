@@ -11,7 +11,7 @@ Normally reserved for Mac-to-Mac connections, Apple's high-performance mode deli
 * **Dynamic Display:** Automatically resizes the Mac's resolution to fit your Linux window.
 * **Zero-Lag Cursor:** Renders the cursor locally so mouse movement always feels instant.
 * **GPU-Accelerated:** Uses hardware decoding via CUDA or VAAPI whenever supported.
-* **Two-Way Clipboard:** Copy and paste text and images seamlessly between Linux and macOS.
+* **Two-Way Clipboard:** Copy and paste text and images between Linux and macOS. Pippin skips outgoing pastes larger than 8 MiB before or after encoding to keep input responsive.
 * **Your Shortcuts, Your Way:** Sends desktop shortcuts to the Mac when you want them there, and remaps the modifier keys to suit you.
 
 ## Requirements

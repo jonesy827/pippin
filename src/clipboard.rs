@@ -5,11 +5,8 @@
 //! local changes are found by polling, since neither X11 nor Wayland offer a
 //! portable change notification through `arboard`. Text goes through
 //! `arboard`; on Wayland images go through `wl-clipboard-rs` directly so PNG
-//! bytes pass untouched instead of round-tripping through RGBA. Large values
-//! are split across as many control records as they need, so "too big for one
-//! record" is no longer a reason to lose a pasteboard. Clipboard contents are
-//! never logged; file copies are reported but cannot be transferred, because
-//! the protocol carries no file bytes.
+//! bytes pass untouched instead of round-tripping through RGBA. Clipboard
+//! contents are never logged.
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -19,10 +16,14 @@ use std::time::Duration;
 
 use crossbeam_channel::{Receiver, RecvTimeoutError};
 
-use crate::proto::clipboard::{Content, MAX_PASTEBOARD, send_png, send_text};
+use crate::proto::clipboard::{Content, send_png, send_text};
+use crate::proto::record::MAX_MESSAGE;
 use crate::session::{Control, Shared};
 
 const POLL: Duration = Duration::from_millis(500);
+/// The control writer also carries keyboard and pointer input. Bound both
+/// the work of encoding a paste and the time spent holding that writer.
+const MAX_SEND: usize = 8 << 20;
 const PNG_MIME: &str = "image/png";
 
 fn normalize(s: &str) -> String {
@@ -33,10 +34,6 @@ fn normalize(s: &str) -> String {
 enum Value {
     Text(String),
     Png(Vec<u8>),
-    /// The local clipboard holds files (`text/uri-list`). They are never sent:
-    /// the protocol has no channel for the bytes. Tracked only so the user gets
-    /// one clear message instead of silence.
-    Files(String),
 }
 
 impl Value {
@@ -45,9 +42,33 @@ impl Value {
         match self {
             Value::Text(t) => (0u8, t).hash(&mut h),
             Value::Png(p) => (1u8, p).hash(&mut h),
-            Value::Files(u) => (2u8, u).hash(&mut h),
         }
         h.finish()
+    }
+
+    fn encode_for_host(&self) -> Option<Vec<u8>> {
+        let (kind, raw) = match self {
+            Self::Text(t) => ("text", t.len()),
+            Self::Png(p) => ("image", p.len()),
+        };
+        if raw > MAX_SEND {
+            tracing::warn!("local clipboard {kind} too large to share ({raw} bytes, limit {MAX_SEND})");
+            return None;
+        }
+        let msg = match self {
+            Self::Text(t) => send_text(t),
+            Self::Png(p) => send_png(p),
+        };
+        if msg.len() > MAX_SEND {
+            tracing::warn!("encoded clipboard {kind} too large to share ({} bytes, limit {MAX_SEND})", msg.len());
+            return None;
+        }
+        tracing::debug!(
+            "sending local clipboard {kind} to host ({raw} bytes, {} encoded, {} record(s))",
+            msg.len(),
+            msg.len().div_ceil(MAX_MESSAGE)
+        );
+        Some(msg)
     }
 }
 
@@ -97,29 +118,14 @@ fn tiff_to_png(tiff: &[u8]) -> anyhow::Result<Vec<u8>> {
 fn host_value(content: Content) -> Option<Value> {
     match content {
         Content::Text(t) => Some(Value::Text(normalize(&t))),
-        Content::Image { tiff: false, data } => {
-            // A flavor labelled public.png that is not one would otherwise reach
-            // the clipboard as bytes no app can decode, with nothing to show it.
-            if !data.starts_with(b"\x89PNG\r\n\x1a\n") {
-                tracing::warn!(
-                    "host clipboard image is labelled png but is not one ({} bytes, starts {:02x?}); \
-                     set anyway",
-                    data.len(),
-                    &data[..data.len().min(8)]
-                );
-            }
-            Some(Value::Png(data))
-        }
+        Content::Image { tiff: false, data } => Some(Value::Png(data)),
         Content::Image { tiff: true, data } => match tiff_to_png(&data) {
             Ok(png) => Some(Value::Png(png)),
-            Err(e) => {
-                tracing::warn!("host clipboard image unreadable: {e}");
+            Err(_) => {
+                tracing::warn!("host clipboard image unreadable ({} bytes)", data.len());
                 None
             }
         },
-        // A file URL names a path on the host. Nothing here can move the bytes,
-        // so the caller reports it instead of pretending to sync it.
-        Content::File(_) => None,
     }
 }
 
@@ -154,19 +160,11 @@ impl Local {
             return self.clip.get_text().ok().map(|t| Value::Text(normalize(&t)));
         }
         if !mimes.contains(PNG_MIME) {
-            // A file-only clipboard: nothing here can move the bytes to the
-            // host, so report it rather than go quiet.
-            if mimes.iter().any(|m| m == "text/uri-list") {
-                let (mut pipe, _) = get_contents(ClipboardType::Regular, Seat::Unspecified, MimeType::Specific("text/uri-list")).ok()?;
-                let mut uris = String::new();
-                pipe.by_ref().take(4096).read_to_string(&mut uris).ok()?;
-                return Some(Value::Files(uris));
-            }
             return None;
         }
         let (mut pipe, _) = get_contents(ClipboardType::Regular, Seat::Unspecified, MimeType::Specific(PNG_MIME)).ok()?;
         let mut png = Vec::new();
-        pipe.by_ref().take(MAX_PASTEBOARD as u64 + 1).read_to_end(&mut png).ok()?;
+        pipe.by_ref().take(MAX_SEND as u64 + 1).read_to_end(&mut png).ok()?;
         Some(Value::Png(png))
     }
 
@@ -187,44 +185,16 @@ impl Local {
                     bytes: rgba.into_raw().into(),
                 })?;
             }
-            // Only ever produced by `read`, for a local file copy.
-            Value::Files(_) => {} // nothing to write
         }
         Ok(())
     }
 }
 
-/// Sends one encoded pasteboard to the host, splitting it across as many
-/// records as it needs.
-///
-/// A record carries at most [`MAX_MESSAGE`], but a pasteboard is one logical
-/// message: the host reassembles it from the length in the `0x1f` header, the
-/// same way this client reassembles the host's own pasteboards. Above
-/// [`MAX_PASTEBOARD`] the pasteboard is dropped instead of sent, because the
-/// control channel also carries input and cursor traffic and must not stall.
-fn send_to_host(control: &Control, msg: Vec<u8>, kind: &str, raw: usize) {
-    let limit = crate::proto::record::MAX_MESSAGE;
-    if msg.len() > MAX_PASTEBOARD {
-        tracing::warn!(
-            "local clipboard {kind} too large to share ({raw} bytes raw, {} bytes encoded, \
-             limit {MAX_PASTEBOARD}); ignored",
-            msg.len()
-        );
-        return;
-    }
-    tracing::debug!(
-        "sending local clipboard {kind} to host ({raw} bytes, {} encoded, {} record(s))",
-        msg.len(),
-        msg.len().div_ceil(limit)
-    );
-    control.send_chunked(&msg);
-}
-
 pub(crate) fn run(shared: Arc<Shared>, control: Arc<Control>, remote: Receiver<Content>) {
     let clip = match arboard::Clipboard::new() {
         Ok(c) => c,
-        Err(e) => {
-            tracing::warn!("local clipboard unavailable, clipboard sharing disabled: {e}");
+        Err(_) => {
+            tracing::warn!("local clipboard unavailable, clipboard sharing disabled");
             // Keep draining so the control reader never blocks.
             while !shared.is_stopped() {
                 let _ = remote.recv_timeout(POLL);
@@ -240,40 +210,15 @@ pub(crate) fn run(shared: Arc<Shared>, control: Arc<Control>, remote: Receiver<C
     if let Some(v) = local.read() {
         mirror.local = Some(v.fingerprint());
     }
-    // The last file the host reported, so a repeated pasteboard does not log
-    // the same "files can't be transferred" warning on every poll.
-    let mut last_file: Option<String> = None;
 
     while !shared.is_stopped() {
         match remote.recv_timeout(POLL) {
             Ok(content) => {
-                if let Content::File(url) = &content {
-                    if last_file.as_deref() != Some(url.as_str()) {
-                        tracing::warn!(
-                            "host clipboard holds a file ({url}); this protocol has no channel to \
-                             move the bytes, so it cannot be pasted here — copy its contents \
-                             instead"
-                        );
-                        last_file = Some(url.clone());
-                    }
-                    continue;
-                }
-                last_file = None;
                 if let Some(v) = host_value(content)
                     && mirror.remote_changed(v.fingerprint()) {
                         match local.write(&v) {
-                            Err(e) => tracing::warn!("setting local clipboard failed: {e}"),
-                            // Name what landed: "updated" alone left no way to
-                            // tell a text pasteboard from an image one in a log.
-                            Ok(()) => match &v {
-                                Value::Text(t) => {
-                                    tracing::debug!("local clipboard updated from host: text, {} chars", t.chars().count())
-                                }
-                                Value::Png(p) => {
-                                    tracing::debug!("local clipboard updated from host: image, {} bytes", p.len())
-                                }
-                                Value::Files(_) => {}
-                            },
+                            Err(_) => tracing::warn!("setting local clipboard failed"),
+                            Ok(()) => tracing::debug!("local clipboard updated from host"),
                         }
                     }
                 continue;
@@ -286,22 +231,8 @@ pub(crate) fn run(shared: Arc<Shared>, control: Arc<Control>, remote: Receiver<C
         if empty || !mirror.local_changed(v.fingerprint()) {
             continue;
         }
-        match &v {
-            Value::Text(t) if t.len() > MAX_PASTEBOARD => {
-                tracing::warn!("local clipboard text too large to share ({} bytes, limit {MAX_PASTEBOARD})", t.len())
-            }
-            Value::Png(p) if p.len() > MAX_PASTEBOARD => {
-                tracing::warn!("local clipboard image too large to share ({} bytes, limit {MAX_PASTEBOARD})", p.len())
-            }
-            Value::Text(t) => send_to_host(&control, send_text(t), "text", t.len()),
-            Value::Png(p) => send_to_host(&control, send_png(p), "image", p.len()),
-            Value::Files(uris) => {
-                let first = uris.lines().next().unwrap_or(uris.as_str());
-                tracing::warn!(
-                    "local clipboard holds files ({first}); this protocol has no channel to move \
-                     the bytes, so they are not sent — copy the file's contents instead"
-                );
-            }
+        if let Some(msg) = v.encode_for_host() {
+            control.send_chunked(&msg);
         }
     }
 }
@@ -312,6 +243,20 @@ mod tests {
 
     fn fp(s: &str) -> u64 {
         Value::Text(normalize(s)).fingerprint()
+    }
+
+    #[test]
+    fn outgoing_limit_applies_before_and_after_encoding() {
+        assert_eq!(MAX_SEND, 8 * 1024 * 1024);
+        assert!(Value::Text("x".repeat(MAX_SEND + 1)).encode_for_host().is_none());
+        assert!(Value::Png(vec![0; MAX_SEND + 1]).encode_for_host().is_none());
+        assert!(Value::Text("x".repeat(MAX_SEND)).encode_for_host().is_some());
+
+        // Compression and the header push an incompressible value over the limit.
+        use rand::{RngCore, SeedableRng};
+        let mut bytes = vec![0; MAX_SEND];
+        rand::rngs::StdRng::seed_from_u64(7).fill_bytes(&mut bytes);
+        assert!(Value::Png(bytes).encode_for_host().is_none());
     }
 
     #[test]
@@ -342,4 +287,3 @@ mod tests {
         assert_eq!(back, img);
     }
 }
-
