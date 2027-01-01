@@ -159,11 +159,11 @@ struct Cli {
     /// makes `restart` on the PIPPIN_CONTROL_FIFO exit.
     #[arg(long)]
     no_reconnect: bool,
-    /// Let the Mac's display sleep while connected. By default pippin
-    /// nudges the pointer after 30 s without input, which resets the Mac's
-    /// display-sleep timer.
+    /// Nudge the Mac's pointer every 10 s of inactivity while the viewer
+    /// has focus. Starts after sending pointer input to the Mac and can
+    /// delay automatic locking.
     #[arg(long)]
-    no_keep_awake: bool,
+    keep_awake: bool,
     /// More logging; repeat for debug output.
     #[arg(short, long, action = clap::ArgAction::Count)]
     verbose: u8,
@@ -459,7 +459,6 @@ fn connect(
         // lines such as `fps 30` or `hold off` to this FIFO.
         control_fifo: std::env::var_os("PIPPIN_CONTROL_FIFO").map(PathBuf::from),
         audio: audio.clone(),
-        keep_awake: !cli.no_keep_awake,
     };
     let opts = ui::Options {
         title: format!("{host_name} — pippin"),
@@ -470,6 +469,7 @@ fn connect(
         modifiers: ui::keymap::ModifierMap::new(cli.swap_ctrl_cmd, &cli.map),
         capture_on_click: cli.capture_on_click,
         reconnect: !cli.no_reconnect,
+        keep_awake: cli.keep_awake,
     };
     let result = ui::run(event_loop, cfg, opts);
     match result {
@@ -481,4 +481,10 @@ fn connect(
         }
         r => r.map(|()| Outcome::Done),
     }
+}
+
+#[test]
+fn keep_awake_is_opt_in() {
+    assert!(!Cli::try_parse_from(["pippin"]).unwrap().keep_awake);
+    assert!(Cli::try_parse_from(["pippin", "--keep-awake"]).unwrap().keep_awake);
 }

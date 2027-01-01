@@ -4,6 +4,7 @@
 mod capture;
 mod controls;
 pub mod dialog;
+mod keep_awake;
 pub mod keymap;
 mod reconnect;
 mod render;
@@ -26,6 +27,7 @@ use winit::window::{Fullscreen, CursorIcon, CustomCursor, Window, WindowAttribut
 use crate::proto::messages::{BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, BTN_SCROLL_DOWN, BTN_SCROLL_UP, DisplayRequest};
 use crate::session::{Config, ConnectionStep, CursorShape, Event, EventSink, Session};
 use capture::{Capture, Captured};
+use keep_awake::KeepAwake;
 use reconnect::{OnEnd, Reconnector};
 use render::Renderer;
 
@@ -54,6 +56,7 @@ pub struct Options {
     pub capture_on_click: bool,
     /// Start a new session when an established one drops.
     pub reconnect: bool,
+    pub keep_awake: bool,
 }
 
 /// A session event tagged with the session it came from, so stragglers from
@@ -97,6 +100,7 @@ struct App {
     resize_due: Option<Instant>,
 
     cursor_pos: Option<PhysicalPosition<f64>>,
+    keep_awake: KeepAwake,
     /// The touchscreen moved the pointer last, so draw it ourselves: touch
     /// doesn't move the window system's cursor.
     touch_cursor: bool,
@@ -272,10 +276,13 @@ impl App {
         Some((x as u16, y as u16))
     }
 
-    fn send_pointer(&self, buttons: u8) {
+    fn send_pointer(&mut self, buttons: u8) {
         if let (Some(s), Some(pos)) = (&self.session, self.cursor_pos)
             && let Some((x, y)) = self.canvas_point(pos) {
                 s.pointer(buttons, x, y);
+                if self.opts.keep_awake && self.connected() && self.window.as_ref().is_some_and(|w| w.has_focus()) {
+                    self.keep_awake.pointer(Instant::now(), buttons, x, y);
+                }
             }
     }
 
@@ -364,6 +371,7 @@ impl App {
 
     fn key(&mut self, ev: &KeyEvent) {
         let Some(s) = &self.session else { return };
+        self.keep_awake.key(Instant::now());
         let PhysicalKey::Code(code) = ev.physical_key else { return };
         let down = ev.state == ElementState::Pressed;
         if !down {
@@ -434,6 +442,7 @@ impl App {
 
     fn start_session(&mut self) {
         let Some(w) = &self.window else { return };
+        self.keep_awake = KeepAwake::default();
         let req = self.display_request(w.inner_size(), w.scale_factor());
         self.last_request = Some(req);
         self.resize_pending = false;
@@ -456,6 +465,7 @@ impl App {
     /// The session ended; either quit or schedule a fresh one.
     fn session_ended(&mut self, el: &ActiveEventLoop, reason: String, retryable: bool) {
         self.end_capture();
+        self.keep_awake = KeepAwake::default();
         let delay = match self.reconnector.ended(retryable) {
             OnEnd::Exit => return self.fail(el, reason),
             OnEnd::GiveUp => {
@@ -576,6 +586,7 @@ impl ApplicationHandler<Tagged> for App {
             }
             Event::Canvas { width, height } => {
                 tracing::info!("canvas {width}x{height}");
+                self.keep_awake = KeepAwake::default();
                 // The host only sends the tiles that change, so without a
                 // keyframe the others would stay black.
                 if let (Some(r), Some(s)) = (&mut self.renderer, &self.session)
@@ -705,6 +716,7 @@ impl ApplicationHandler<Tagged> for App {
                     w.request_redraw();
                 }
                 self.release_all();
+                self.keep_awake = KeepAwake::default();
             }
             WindowEvent::Focused(true) => {
                 let Some(w) = &self.window else { return };
@@ -767,7 +779,19 @@ impl ApplicationHandler<Tagged> for App {
             self.resize_due = None;
             self.send_resize();
         }
-        let wake = [self.resize_due, self.retry_due, self.ui_due, self.touchpad.deadline()].into_iter().flatten().min();
+        let now = Instant::now();
+        let held = self.buttons != 0 || !self.pressed.is_empty();
+        if self.keep_awake.deadline().is_some_and(|due| now >= due)
+            && let (Some(w), Some(s)) = (&self.window, &self.session)
+            && let Some(points) = self.keep_awake.tick(now, w.has_focus(), held)
+        {
+            for (x, y) in points {
+                s.pointer(0, x, y);
+            }
+            tracing::debug!("keep-awake: nudged the pointer");
+        }
+        let wake = [self.resize_due, self.retry_due, self.ui_due, self.touchpad.deadline(), self.keep_awake.deadline()]
+            .into_iter().flatten().min();
         el.set_control_flow(match wake {
             Some(due) => ControlFlow::WaitUntil(due),
             None => ControlFlow::Wait,
@@ -811,6 +835,7 @@ pub fn run(event_loop: &mut EventLoop<Tagged>, cfg: Config, opts: Options) -> Re
         resize_pending: false,
         resize_due: None,
         cursor_pos: None,
+        keep_awake: KeepAwake::default(),
         touch_cursor: false,
         touch_seen: false,
         touchpad: touchpad::Touchpad::default(),
