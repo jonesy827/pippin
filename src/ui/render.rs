@@ -37,11 +37,14 @@ fn vs(@builtin(vertex_index) i: u32) -> Out {
     return o;
 }
 
+// Neutral chroma is 128 in 8 bits, which a unorm texture reads as 128/255.
+const NEUTRAL: f32 = 128.0 / 255.0;
+
 // BT.709, full range.
 fn rgb_at(i: Out) -> vec4<f32> {
     let y = textureSample(y_tex, samp, i.uv)[y_ch];
-    let cb = textureSample(u_tex, samp, i.uv)[u_ch] - 0.5;
-    let cr = textureSample(v_tex, samp, i.uv)[v_ch] - 0.5;
+    let cb = textureSample(u_tex, samp, i.uv)[u_ch] - NEUTRAL;
+    let cr = textureSample(v_tex, samp, i.uv)[v_ch] - NEUTRAL;
     let rgb = vec3<f32>(
         y + 1.5748 * cr,
         y - 0.187324 * cb - 0.468124 * cr,
@@ -153,18 +156,37 @@ impl Renderer {
         .context("creating GPU device")?;
 
         let caps = surface.get_capabilities(&adapter);
-        // An 8-bit format; float formats would be treated as linear light.
+        // Prefer a non-sRGB 8-bit format: the shader outputs gamma-encoded
+        // RGB, so an sRGB target would encode it twice. GLES surfaces
+        // (winit under Wayland/X11) only offer non-sRGB formats and don't
+        // support SURFACE_VIEW_FORMATS, so no view format is needed there.
         let format = caps
             .formats
             .iter()
             .copied()
             .find(|f| {
-                matches!(f.remove_srgb_suffix(), wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Rgba8Unorm)
+                !f.is_srgb()
+                    && matches!(f.remove_srgb_suffix(), wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Rgba8Unorm)
+            })
+            .or_else(|| {
+                caps.formats.iter().copied().find(|f| {
+                    matches!(f.remove_srgb_suffix(), wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Rgba8Unorm)
+                })
             })
             .unwrap_or(caps.formats[0]);
-        // The shader outputs gamma-encoded RGB already; render through a
-        // non-sRGB view so it isn't encoded twice.
+        // Render through a non-sRGB view of the target unless the adapter
+        // can't re-view surface textures (GLES lacks SURFACE_VIEW_FORMATS).
         let view_format = format.remove_srgb_suffix();
+        let surface_view_formats = if view_format != format
+            && adapter
+                .get_downlevel_capabilities()
+                .flags
+                .contains(wgpu::DownlevelFlags::SURFACE_VIEW_FORMATS)
+        {
+            vec![view_format]
+        } else {
+            vec![]
+        };
         let present_mode = if caps.present_modes.contains(&wgpu::PresentMode::Mailbox) {
             wgpu::PresentMode::Mailbox
         } else {
@@ -179,7 +201,7 @@ impl Renderer {
             desired_maximum_frame_latency: 1,
             alpha_mode: caps.alpha_modes[0],
             color_space: wgpu::SurfaceColorSpace::Auto,
-            view_formats: if view_format != format { vec![view_format] } else { vec![] },
+            view_formats: surface_view_formats,
         };
         surface.configure(&device, &config);
 
@@ -284,15 +306,18 @@ impl Renderer {
         self.surface.configure(&self.device, &self.config);
     }
 
-    pub fn set_canvas(&mut self, width: u32, height: u32) {
+    /// Returns true if this cleared the picture.
+    pub fn set_canvas(&mut self, width: u32, height: u32) -> bool {
         self.canvas = Some((width, height));
         if let Some((_, coverage)) = &mut self.startup {
             coverage.announced = self.canvas;
         }
-        if self.planes.as_ref().is_some_and(|p| p.width != width || p.height != height) {
+        let clear = self.planes.as_ref().is_some_and(|p| p.width != width || p.height != height);
+        if clear {
             // Recreated at the new size by the next picture.
             self.planes = None;
         }
+        clear
     }
 
     /// Darkens the canvas, e.g. while the session is down.
@@ -496,6 +521,9 @@ impl Renderer {
             self.controls.gpu.render(&mut pass, &jobs, &screen);
         }
         self.queue.submit(extra.into_iter().chain([enc.finish()]));
+        // Let winit pace redraws via Wayland frame callbacks. A hidden
+        // surface can otherwise block in EGL and stop dispatching pings.
+        window.pre_present_notify();
         self.queue.present(frame);
         if drew_canvas && let Some((startup, coverage)) = &mut self.startup {
             let (first, complete) = coverage.presented(known_canvas);

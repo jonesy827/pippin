@@ -1,7 +1,7 @@
 //! UDP media threads: SRTP video receive, HEVC decode and RTCP feedback.
 
 use std::collections::hash_map::Entry;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::ErrorKind;
 use std::net::{SocketAddrV4, UdpSocket};
 use std::sync::Arc;
@@ -77,6 +77,9 @@ impl KeyframeCause {
 pub enum Feedback {
     /// Ask for an IDR on one tile, or on every tile.
     Keyframe(Option<usize>, KeyframeCause),
+    /// The viewer lost its picture: ask for an IDR on every tile, and for
+    /// those asked too recently once the limit allows it.
+    Refresh,
     /// Retransmission request: media SSRC and lost sequence numbers.
     Nack(u32, Vec<u16>),
     /// The base tile decoded cleanly up to this DONL.
@@ -122,7 +125,7 @@ fn is_timeout(e: &std::io::Error) -> bool {
 }
 
 fn is_rtcp(pkt: &[u8]) -> bool {
-    pkt.len() >= 8 && (200..=207).contains(&(pkt[1] & 0x7f))
+    pkt.len() >= 8 && (200..=207).contains(&pkt[1])
 }
 
 /// Keeps the host's sender reports (for our receiver reports) and folds any
@@ -648,6 +651,7 @@ struct DecodeLoop {
     last_input: Instant,
     gather: GatherStats,
     stats: DecodeStats,
+    trace: TileTrace,
     /// PIPPIN_DUMP_HEVC: every access unit fed to the decoder, as Annex B,
     /// for offline analysis (ffmpeg -bsf:v trace_headers) and benchmarks.
     dump: Option<Dump>,
@@ -787,6 +791,112 @@ impl DecodeStats {
     }
 }
 
+/// What happened to each tile's access units in the last second, for
+/// finding glitches: a line per second and single events as they happen, at
+/// debug level. Damaged pictures are at trace level, as they can be many.
+struct TileTrace {
+    since: Instant,
+    tiles: Vec<TileCount>,
+    /// Last DONL published per tile, to see a picture go back in order.
+    last_donl: Vec<Option<u16>>,
+    /// When the decoder started waiting for a keyframe, and on which tile.
+    waiting_since: Option<(Instant, usize)>,
+}
+
+#[derive(Default, Clone, Copy)]
+struct TileCount {
+    /// Access units in, of them incomplete (lost packets), dropped while
+    /// waiting for a keyframe, rejected by the decoder.
+    aus: u32,
+    incomplete: u32,
+    skipped: u32,
+    failed: u32,
+    irap: u32,
+    /// Pictures out, damaged (missing references), out of order.
+    pictures: u32,
+    damaged: u32,
+    backwards: u32,
+}
+
+impl TileTrace {
+    fn new() -> Self {
+        Self { since: Instant::now(), tiles: Vec::new(), last_donl: Vec::new(), waiting_since: None }
+    }
+
+    fn tile(&mut self, t: usize) -> &mut TileCount {
+        if self.tiles.len() <= t {
+            self.tiles.resize(t + 1, TileCount::default());
+        }
+        &mut self.tiles[t]
+    }
+
+    /// The decoder now waits for a keyframe (`tile`'s access unit was the
+    /// cause).
+    fn wait_for_keyframe(&mut self, tile: usize, why: &str, donl: Option<u16>) {
+        if self.waiting_since.is_none() {
+            tracing::debug!("tile {tile} {why} (DONL {donl:?}); dropping until a keyframe");
+            self.waiting_since = Some((Instant::now(), tile));
+        }
+    }
+
+    /// The decoder took a keyframe on `tile`.
+    fn keyframe(&mut self, tile: usize) {
+        if let Some((t, from)) = self.waiting_since.take() {
+            tracing::debug!(
+                "keyframe on tile {tile} after {:.0} ms (waiting since tile {from})",
+                t.elapsed().as_secs_f64() * 1000.0
+            );
+        }
+    }
+
+    /// The decoder starts over, maybe on a new stream with its own DONLs.
+    fn reset(&mut self) {
+        self.last_donl.clear();
+    }
+
+    /// A picture is shown for `tile`.
+    fn picture(&mut self, tile: usize, donl: Option<u16>, damaged: bool) {
+        let c = self.tile(tile);
+        c.pictures += 1;
+        c.damaged += damaged as u32;
+        if damaged {
+            tracing::trace!("tile {tile} picture DONL {donl:?} is damaged (missing references), shown");
+        }
+        if self.last_donl.len() <= tile {
+            self.last_donl.resize(tile + 1, None);
+        }
+        if let (Some(d), Some(last)) = (donl, self.last_donl[tile])
+            && (d.wrapping_sub(last) as i16) <= 0
+        {
+            self.tile(tile).backwards += 1;
+            tracing::debug!("tile {tile} picture went back in order: DONL {d} after {last}");
+        }
+        if donl.is_some() {
+            self.last_donl[tile] = donl;
+        }
+    }
+
+    fn log_if_due(&mut self) {
+        if self.since.elapsed() < Duration::from_secs(1) || self.tiles.is_empty() {
+            return;
+        }
+        let parts: Vec<String> = self
+            .tiles
+            .iter()
+            .enumerate()
+            .map(|(t, c)| {
+                format!(
+                    "{t}: in {} out {} irap {} lost {} skip {} fail {} dmg {} back {}",
+                    c.aus, c.pictures, c.irap, c.incomplete, c.skipped, c.failed, c.damaged, c.backwards
+                )
+            })
+            .collect();
+        tracing::debug!("tiles: {}", parts.join(" | "));
+        self.since = Instant::now();
+        self.tiles.iter_mut().for_each(|c| *c = TileCount::default());
+    }
+}
+
 impl DecodeLoop {
     /// Reopens the decoder on the current backend, or on the ones after it
     /// when `next` is set (the current one can't handle the stream).
@@ -810,6 +920,7 @@ impl DecodeLoop {
         }
         self.awaiting_idr = true;
         self.origin.clear();
+        self.trace.reset();
         self.fed_without_output = self.decoder.backend().is_hw().then_some(0);
     }
 
@@ -817,6 +928,7 @@ impl DecodeLoop {
         for nal in au.nalus.iter().filter(|n| hevc::is_param_set(n)) {
             self.params.absorb(nal);
         }
+        self.trace.tile(tile).aus += 1;
         let conceal = self.shared.op().after_loss == AfterLoss::Conceal;
         if !conceal && self.lossy {
             // Switched to idr during a loss: drop until the keyframe.
@@ -824,8 +936,10 @@ impl DecodeLoop {
             self.awaiting_idr = true;
         }
         if !au.complete {
+            self.trace.tile(tile).incomplete += 1;
             self.loss_keyframe(tile, self.epoch, KeyframeCause::Gap);
             if !conceal {
+                self.trace.wait_for_keyframe(tile, "lost packets", au.donl);
                 self.awaiting_idr = true;
                 return;
             }
@@ -847,7 +961,11 @@ impl DecodeLoop {
             m.irap_follow_bytes.fetch_add(bytes, Ordering::Relaxed);
         }
         if self.awaiting_idr && !irap {
+            self.trace.tile(tile).skipped += 1;
             return;
+        }
+        if irap {
+            self.trace.tile(tile).irap += 1;
         }
         let mut annexb = Vec::with_capacity(au.nalus.iter().map(|n| n.len() + 4).sum::<usize>() + 256);
         if irap {
@@ -887,10 +1005,15 @@ impl DecodeLoop {
         let took = started.elapsed();
         self.stats.record(slices, pictures.len(), took);
         self.shared.metrics.decoded(took);
+        if ok && irap {
+            self.trace.keyframe(tile);
+        }
         if !ok {
+            self.trace.tile(tile).failed += 1;
             if conceal {
                 self.lossy = true;
             } else {
+                self.trace.wait_for_keyframe(tile, "rejected by the decoder", au.donl);
                 self.awaiting_idr = true;
             }
             // A concealed incomplete access unit failing is the same loss,
@@ -926,6 +1049,7 @@ impl DecodeLoop {
         for p in pictures {
             self.publish(p);
         }
+        self.trace.log_if_due();
     }
 
     fn publish(&mut self, pic: Picture) {
@@ -937,6 +1061,7 @@ impl DecodeLoop {
         }
         self.shared.metrics.picture(tile, epoch, self.shared.clock.now_ms(), Instant::now());
         self.shared.metrics.shown(concealed);
+        self.trace.picture(tile, donl, pic.damaged);
         if pic.damaged {
             if recovered {
                 self.shared.recovered_damaged.fetch_add(1, Ordering::Relaxed);
@@ -1039,6 +1164,7 @@ pub(super) fn decoder(shared: Arc<Shared>, rx: Receiver<DecoderMsg>, fb: Sender<
         last_input: Instant::now(),
         gather: GatherStats::new(),
         stats: DecodeStats::new(),
+        trace: TileTrace::new(),
         dump: open_dump(),
         dead: false,
     };
@@ -1134,6 +1260,47 @@ impl LinkStats {
     }
 }
 
+/// Allows one keyframe request per tile every [`KEYFRAME_MIN_INTERVAL`].
+#[derive(Default)]
+struct KeyframeLimit {
+    last: HashMap<usize, Instant>,
+    /// Tiles to ask for again when their interval is over.
+    deferred: HashSet<usize>,
+}
+
+impl KeyframeLimit {
+    /// Whether `tile` can be asked for now. This counts as the request, and
+    /// also answers a deferred one.
+    fn allow(&mut self, tile: usize, now: Instant) -> bool {
+        if self.last.get(&tile).is_some_and(|l| now.duration_since(*l) < KEYFRAME_MIN_INTERVAL) {
+            return false;
+        }
+        self.last.insert(tile, now);
+        self.deferred.remove(&tile);
+        true
+    }
+
+    /// When the tile was last asked for plus the interval.
+    fn due(&self, tile: usize) -> Option<Instant> {
+        self.last.get(&tile).map(|&l| l + KEYFRAME_MIN_INTERVAL)
+    }
+
+    /// When the next deferred request can go out.
+    fn next_due(&self) -> Option<Instant> {
+        self.deferred.iter().filter_map(|&t| self.due(t)).min()
+    }
+
+    /// Removes and returns the deferred tiles that can be asked for now.
+    fn take_due(&mut self, now: Instant) -> Vec<usize> {
+        let due: Vec<usize> =
+            self.deferred.iter().copied().filter(|&t| self.due(t).is_none_or(|d| d <= now)).collect();
+        due.iter().for_each(|t| {
+            self.deferred.remove(t);
+        });
+        due
+    }
+}
+
 struct FeedbackSender {
     shared: Arc<Shared>,
     s: FeedbackSockets,
@@ -1141,7 +1308,7 @@ struct FeedbackSender {
     audio: SrtpSender,
     our_ssrc: u32,
     fir_seq: u8,
-    last_keyframe: HashMap<usize, Instant>,
+    keyframes: KeyframeLimit,
     last_ltr: Option<u16>,
     last_stall_keyframe: Option<Instant>,
     stall_reset_done: bool,
@@ -1159,7 +1326,11 @@ impl FeedbackSender {
         }
     }
 
-    fn keyframe(&mut self, tile: Option<usize>, cause: KeyframeCause) {
+    /// `defer`: send a request that comes too soon after the last one when
+    /// the limit allows it, instead of dropping it. Not for losses: the
+    /// request before usually repairs them too, and if not they are asked
+    /// for again (`check_stall`).
+    fn keyframe(&mut self, tile: Option<usize>, cause: KeyframeCause, defer: bool) {
         let ssrcs = self.shared.tile_ssrcs.lock().clone();
         let targets: Vec<usize> = match tile {
             Some(t) => vec![t],
@@ -1176,11 +1347,14 @@ impl FeedbackSender {
         let now = Instant::now();
         for t in targets {
             let Some(&target) = ssrcs.get(t) else { continue };
-            if self.last_keyframe.get(&t).is_some_and(|l| now.duration_since(*l) < KEYFRAME_MIN_INTERVAL) {
-                metrics.keyframes_suppressed.fetch_add(1, Ordering::Relaxed);
+            if !self.keyframes.allow(t, now) {
+                if defer {
+                    self.keyframes.deferred.insert(t);
+                } else {
+                    metrics.keyframes_suppressed.fetch_add(1, Ordering::Relaxed);
+                }
                 continue;
             }
-            self.last_keyframe.insert(t, now);
             self.fir_seq = self.fir_seq.wrapping_add(1);
             tracing::debug!("keyframe request ({}, {}) for tile {t}", kind.name(), cause.name());
             let pkt = rtcp::recovery_request(kind, self.our_ssrc, target, self.fir_seq);
@@ -1189,9 +1363,16 @@ impl FeedbackSender {
         }
     }
 
+    fn send_deferred(&mut self) {
+        for t in self.keyframes.take_due(Instant::now()) {
+            self.keyframe(Some(t), KeyframeCause::Other, true);
+        }
+    }
+
     fn handle(&mut self, msg: Feedback) {
         match msg {
-            Feedback::Keyframe(t, cause) => self.keyframe(t, cause),
+            Feedback::Keyframe(t, cause) => self.keyframe(t, cause, false),
+            Feedback::Refresh => self.keyframe(None, KeyframeCause::Other, true),
             Feedback::Nack(ssrc, lost) => {
                 if let Some(pkt) = rtcp::nack(self.our_ssrc, ssrc, &lost) {
                     self.ctrl(&pkt);
@@ -1302,7 +1483,7 @@ impl FeedbackSender {
             && self.shared.metrics.awaiting_idr.load(Ordering::Relaxed)
         {
             tracing::debug!("still waiting for a keyframe after {stalled} ms; asking again");
-            self.keyframe(None, KeyframeCause::Stall);
+            self.keyframe(None, KeyframeCause::Stall, false);
         }
         // Concealing, pictures keep coming, so the checks on `stalled`
         // never fire: ask again while the smear lasts.
@@ -1312,7 +1493,7 @@ impl FeedbackSender {
             if flowing && smeared >= retry && self.last_conceal_retry.is_none_or(|t| t.elapsed() >= retry) {
                 tracing::debug!("smeared for {} ms; asking again for a keyframe", smeared.as_millis());
                 self.last_conceal_retry = Some(Instant::now());
-                self.keyframe(None, KeyframeCause::Stall);
+                self.keyframe(None, KeyframeCause::Stall, false);
             }
         } else if let Some(t) = self.concealing_since.take() {
             tracing::debug!("smear repaired after {} ms (or less)", t.elapsed().as_millis());
@@ -1324,7 +1505,7 @@ impl FeedbackSender {
         if self.last_stall_keyframe.is_none_or(|t| t.elapsed() >= STALL_KEYFRAME_EVERY) {
             tracing::debug!("no picture for {stalled} ms; requesting keyframes");
             self.last_stall_keyframe = Some(Instant::now());
-            self.keyframe(None, KeyframeCause::Stall);
+            self.keyframe(None, KeyframeCause::Stall, false);
         }
         if stalled > STALL_RESET_MS && !self.stall_reset_done {
             tracing::warn!("video stalled for {} s; resetting decoder", stalled / 1000);
@@ -1348,7 +1529,7 @@ pub(super) fn feedback(
         audio: SrtpSender::new(&offer.audio_key_v, offer.audio_ssrc),
         our_ssrc: offer.video_ssrc,
         fir_seq: 0,
-        last_keyframe: HashMap::new(),
+        keyframes: KeyframeLimit::default(),
         last_ltr: None,
         last_stall_keyframe: None,
         concealing_since: None,
@@ -1365,7 +1546,9 @@ pub(super) fn feedback(
             fs.tick(n, &dec);
             next_tick = now + TICK;
         }
-        match rx.recv_timeout(next_tick.saturating_duration_since(Instant::now())) {
+        fs.send_deferred();
+        let wake = fs.keyframes.next_due().map_or(next_tick, |d| d.min(next_tick));
+        match rx.recv_timeout(wake.saturating_duration_since(Instant::now())) {
             Ok(msg) => fs.handle(msg),
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
@@ -1391,6 +1574,16 @@ mod tests {
     }
 
     #[test]
+    fn distinguishes_rtcp_reports_from_rtp() {
+        assert!(is_rtcp(&rtcp::empty_sender_report(1)));
+        assert!(is_rtcp(&rtcp::receiver_report(1, &[])));
+        assert!(!is_rtcp(&[0x80, 200]));
+        for pt in [100, AUDIO_PT, 100 | 0x80, AUDIO_PT | 0x80] {
+            assert!(!is_rtcp(&[0x80, pt, 0, 0, 0, 0, 0, 0]));
+        }
+    }
+
+    #[test]
     fn nack_watch_outlives_holds() {
         let t0 = Instant::now();
         let ms = |n| t0 + Duration::from_millis(n);
@@ -1406,6 +1599,31 @@ mod tests {
         w.nacked(1, &[7], t0);
         w.expire(ms(1000));
         assert_eq!(w.arrived(1, 7, ms(1000)), None);
+    }
+
+    #[test]
+    fn deferred_keyframe_is_sent_once_after_the_limit() {
+        let t0 = Instant::now();
+        let ms = |n| t0 + Duration::from_millis(n);
+        let mut l = KeyframeLimit::default();
+        assert!(l.allow(0, t0));
+        assert!(l.allow(1, ms(100)));
+        // Dropped without deferring: nothing to send later.
+        assert!(!l.allow(0, ms(110)));
+        assert_eq!(l.next_due(), None);
+        for t in [0, 1] {
+            assert!(!l.allow(t, ms(120)));
+            l.deferred.insert(t);
+        }
+        assert_eq!(l.next_due(), Some(ms(500)));
+        assert!(l.take_due(ms(499)).is_empty());
+        assert_eq!(l.take_due(ms(500)), [0]);
+        assert!(l.allow(0, ms(500)));
+        assert_eq!(l.next_due(), Some(ms(600)));
+        // Another request for the tile does the deferred one's job.
+        assert!(l.allow(1, ms(600)));
+        assert_eq!(l.next_due(), None);
+        assert!(l.take_due(ms(2000)).is_empty());
     }
 
     #[test]
@@ -1439,6 +1657,22 @@ mod tests {
         retry_nacks(&mut nacked, retry, wait, ms(32), &tx);
         assert!(nacked.is_empty());
         assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn tile_trace_forgets_the_order_on_reset() {
+        let mut t = TileTrace::new();
+        t.picture(0, Some(65535), false);
+        // DONLs wrap around.
+        t.picture(0, Some(1), false);
+        assert_eq!(t.tile(0).backwards, 0);
+        t.picture(0, Some(0), false);
+        assert_eq!(t.tile(0).backwards, 1);
+        // Another tile has its own order.
+        t.picture(1, Some(0), false);
+        t.reset();
+        t.picture(0, Some(0), false);
+        assert_eq!((t.tile(0).backwards, t.tile(1).backwards), (1, 0));
     }
 
     #[test]
