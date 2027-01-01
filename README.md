@@ -55,6 +55,17 @@ nix profile install github:jonesy827/pippin
 nix develop
 ```
 
+### Flatpak
+A Flatpak manifest lives in `packaging/flatpak/`. It is for local builds and isn't on Flathub; build and install it from a checkout of this repository:
+
+```sh
+cd pippin/packaging/flatpak
+flatpak-builder --user --install --install-deps-from=flathub --force-clean build dev.getpippin.Pippin.yml
+flatpak run dev.getpippin.Pippin my-mac.local -u alice
+```
+
+The Flatpak includes audio and hardware decoding. Its permissions, and how it differs from a native install, are described in [packaging/flatpak/README.md](packaging/flatpak/README.md).
+
 ### Cargo (All Other Distros)
 Building from source requires **Rust 1.95 or newer** (use [rustup](https://rustup.rs) if your distro's package is older), along with `clang`, `pkg-config`, FFmpeg development headers, and ALSA:
 
@@ -92,6 +103,8 @@ Unless `--dialog` is passed, `pippin` checks for your password in the following 
 pass show mac | pippin my-mac.local -u alice --password-stdin
 ```
 
+The **🔍** button next to the host lists the Macs on your network with Screen Sharing turned on. Pick one to fill in its host name, with the mouse or with the arrow keys and Enter. The list comes from Avahi, which most desktops run; Macs on another network or behind a VPN won't show up, but you can still type their name or address.
+
 The connect dialog has two separate checkboxes, both off until you tick them:
 * **Remember host and user** fills in the last Mac you connected to the next time the dialog opens. They are stored in `~/.local/state/pippin/last-connection` (or under `$XDG_STATE_HOME`), never with the password.
 * **Remember password** stores the password in your desktop keyring only. It starts out ticked if the keyring already has one for that host and user, and is hidden if there is no keyring.
@@ -123,6 +136,7 @@ When prompted in a terminal, `pippin` offers to save your password to the deskto
 A small handle rests at the top of the viewer. Point at it to expand the toolbar:
 
 * **½** streams at half resolution: a quarter of the pixels, so less bandwidth and softer text. On a 2× screen the Mac's layout is unchanged; on a 1× screen the Mac's desktop also appears twice as large.
+* **Touch** (the trackpad) switches the touchscreen between trackpad and direct touch. It appears after you first touch the screen. See [Touchscreens](#touchscreens).
 * **Fullscreen** toggles borderless fullscreen (also **Ctrl+Alt+Enter**).
 * **Capture input** (the padlock, also **Ctrl+Alt+G**) sends your desktop's own shortcuts, such as `Super` combinations, to the Mac and keeps the mouse in the window. **Ctrl+Alt+G** releases it again; so does switching to another window. Some desktops ask permission first or keep a few shortcuts; **ⓘ** shows if something isn't captured. On X11, release it before you leave: many screen lockers can't lock while input is captured.
 * **Restart** reconnects the session, even with `--no-reconnect`.
@@ -133,6 +147,21 @@ Drag the toolbar, by its grip or anywhere on it, to move it out of the way; it k
 With `--capture-on-click`, clicking into the Mac captures input. After you release it with **Ctrl+Alt+G**, clicks don't capture again until you've switched to another window and back.
 
 The toolbar never takes the keyboard, and it only takes the mouse while the pointer is over it. Resolution persists across reconnects during this run, and changing it also resizes the remote display with `--no-auto-resize`.
+
+## Touchscreens
+
+On a touchscreen, `pippin` turns touches into mouse input. It starts in trackpad mode, where the pointer stays put and your finger nudges it like a laptop trackpad:
+
+* Drag one finger to move the pointer.
+* Tap to click, and tap twice to double-click. A single tap clicks after a short wait, in case a second tap follows.
+* Tap, then touch again and move, to drag with the button held.
+* Tap with two fingers to right-click, and swipe with two fingers to scroll.
+
+The **Touch** button switches to direct touch: the pointer jumps to your finger, a tap clicks there at once, and touching then moving drags. Two fingers still right-click and scroll. Touches that start on the toolbar go to the toolbar.
+
+Touch doesn't move your desktop's own pointer, so `pippin` draws a small ring where clicks land. Using a mouse hides it.
+
+Trackpad mode needs Wayland. On X11 the pointer always jumps to your finger, so switch to direct touch there.
 
 ## Performance & Troubleshooting
 
@@ -174,6 +203,7 @@ cargo test
 * **Stream Dumps:** Set `PIPPIN_DUMP_HEVC=/tmp/mac.hevc` to record the decoder's input. `/tmp/mac.idx` then has one line per access unit: tile, offset, length and time in µs.
 * **Network Telemetry:** Pass `--stats-json FILE` to log per-second metrics (schema in `src/session/metrics.rs`).
 * **Live Control:** Set `PIPPIN_CONTROL_FIFO=/tmp/pippin.ctl` to adjust parameters on the fly (e.g., `echo 'render_scale 0.5' > /tmp/pippin.ctl`). Supported commands (`render_scale`, `after_loss`, `hold`, `recovery`, `ltr`, `fps`, `keyframe`, `restart`) are documented in `src/session/operating.rs`.
+* **Flatpak Packaging:** The manifest lives in `packaging/flatpak/`. After changing `Cargo.lock`, run `packaging/flatpak/cargo-sources.py` to regenerate `cargo-sources.json` (CI checks that they match), and add new releases to the metainfo file there.
 * **AUR Packaging:** AUR package definitions live in `packaging/aur/`. After tagging a release, bump `pkgver` in `packaging/aur/pippin/PKGBUILD`, then run `updpkgsums` and `makepkg --printsrcinfo > .SRCINFO` before pushing to the AUR.
 
 ## Support
