@@ -159,6 +159,11 @@ struct Cli {
     /// makes `restart` on the PIPPIN_CONTROL_FIFO exit.
     #[arg(long)]
     no_reconnect: bool,
+    /// Nudge the Mac's pointer every 10 s of inactivity while the viewer
+    /// has focus. Starts after sending pointer input to the Mac and can
+    /// delay automatic locking.
+    #[arg(long)]
+    keep_awake: bool,
     /// More logging; repeat for debug output.
     #[arg(short, long, action = clap::ArgAction::Count)]
     verbose: u8,
@@ -464,6 +469,7 @@ fn connect(
         modifiers: ui::keymap::ModifierMap::new(cli.swap_ctrl_cmd, &cli.map),
         capture_on_click: cli.capture_on_click,
         reconnect: !cli.no_reconnect,
+        keep_awake: cli.keep_awake,
     };
     let result = ui::run(event_loop, cfg, opts);
     match result {
@@ -475,4 +481,10 @@ fn connect(
         }
         r => r.map(|()| Outcome::Done),
     }
+}
+
+#[test]
+fn keep_awake_is_opt_in() {
+    assert!(!Cli::try_parse_from(["pippin"]).unwrap().keep_awake);
+    assert!(Cli::try_parse_from(["pippin", "--keep-awake"]).unwrap().keep_awake);
 }
