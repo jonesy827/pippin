@@ -332,7 +332,7 @@ pub fn connect(p: &ConnectParams) -> Result<Negotiated> {
     let offer = MediaOffer::generate(p.audio, p.session_mode == SessionMode::Alt, p.offer);
     let offer_msg = offer.message();
     for m in [messages::set_encodings(), offer_msg.clone(), messages::fbu_request(false, 0, 0, 0xffff, 0xffff)] {
-        s.write_all(&sealer.seal(&m))?;
+        s.write_all(&sealer.seal(&m)?)?;
     }
 
     p.startup.mark("media_offer");
@@ -345,7 +345,7 @@ pub fn connect(p: &ConnectParams) -> Result<Negotiated> {
         if now >= deadline || !wait_readable(&s, deadline - now)? {
             if canvas.is_some() && retries < DEGENERATE_RETRIES {
                 retries += 1;
-                s.write_all(&sealer.seal(&offer_msg))?;
+                s.write_all(&sealer.seal(&offer_msg)?)?;
                 deadline = Instant::now() + ANSWER_TIMEOUT;
                 continue;
             }
@@ -373,7 +373,7 @@ pub fn connect(p: &ConnectParams) -> Result<Negotiated> {
                 }
                 retries += 1;
                 std::thread::sleep(Duration::from_millis(200));
-                s.write_all(&sealer.seal(&offer_msg))?;
+                s.write_all(&sealer.seal(&offer_msg)?)?;
                 deadline = Instant::now() + ANSWER_TIMEOUT;
             }
             _ => pending.push(msg),

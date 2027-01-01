@@ -22,6 +22,13 @@ const BLOCK: usize = 16;
 /// How far ahead of the expected receive counter a MAC may match. The server
 /// occasionally skips counter values.
 const RECV_WINDOW: u32 = 6;
+/// Largest ciphertext length the u16 wire field can carry, rounded down to a
+/// whole number of AES blocks.
+pub const MAX_CT_LEN: usize = (u16::MAX as usize) & !(BLOCK - 1);
+/// Largest message body that fits one record: `u16 len || msg || pad || MAC`.
+/// A body of exactly this size needs no padding, so the ciphertext length
+/// lands on [`MAX_CT_LEN`] without overflowing the u16 field.
+pub const MAX_MESSAGE: usize = MAX_CT_LEN - 2 - MAC_LEN;
 
 type CbcEnc = cbc::Encryptor<Aes128>;
 type CbcDec = cbc::Decryptor<Aes128>;
@@ -68,10 +75,19 @@ impl RecordSealer {
         Self { cbc: CbcEnc::new(&keys.key.into(), &keys.iv.into()), seq: 0 }
     }
 
-    /// Wraps one message. Panics only if `msg` exceeds the u16 length field,
-    /// which no client message comes close to.
-    pub fn seal(&mut self, msg: &[u8]) -> Vec<u8> {
-        assert!(msg.len() <= u16::MAX as usize, "record too large");
+    /// Wraps one message.
+    ///
+    /// Fails with [`io::ErrorKind::InvalidInput`] when `msg` does not fit a
+    /// single record's u16 length fields. The sequence counter is left
+    /// untouched on failure, so the CBC stream stays in sync and the caller
+    /// can drop the message (or split it, as pasteboards do).
+    pub fn seal(&mut self, msg: &[u8]) -> io::Result<Vec<u8>> {
+        if msg.len() > MAX_MESSAGE {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("record too large: {} bytes, limit {MAX_MESSAGE}", msg.len()),
+            ));
+        }
         let pad = (BLOCK - (2 + msg.len() + MAC_LEN) % BLOCK) % BLOCK;
         let ct_len = 2 + msg.len() + pad + MAC_LEN;
         let mut out = Vec::with_capacity(2 + ct_len);
@@ -85,7 +101,7 @@ impl RecordSealer {
             self.cbc.encrypt_block_mut(GenericArray::from_mut_slice(block));
         }
         self.seq = self.seq.wrapping_add(1);
-        out
+        Ok(out)
     }
 }
 
@@ -162,7 +178,7 @@ mod tests {
         let msgs: [&[u8]; 4] = [b"", b"hello", &[0xAB; 33], &[1u8; 300]];
         let mut wire = Vec::new();
         for m in msgs {
-            let rec = tx.seal(m);
+            let rec = tx.seal(m).unwrap();
             assert_eq!((rec.len() - 2) % 16, 0);
             wire.extend_from_slice(&rec);
         }
@@ -180,10 +196,29 @@ mod tests {
         let mut tx = RecordSealer::new(&keys());
         let mut rx = RecordOpener::new(&keys());
         tx.seq = 3; // the server skipped three counter values
-        let rec = tx.seal(b"skip");
+        let rec = tx.seal(b"skip").unwrap();
         let mut cur = io::Cursor::new(rec);
         assert!(matches!(rx.read(&mut cur).unwrap(), Opened::Message(m) if m == b"skip"));
         assert_eq!(rx.seq, 4);
+    }
+
+    #[test]
+    fn largest_message_fits_and_oversized_is_rejected() {
+        let mut tx = RecordSealer::new(&keys());
+        let mut rx = RecordOpener::new(&keys());
+        // One byte over the limit is refused without consuming a counter value,
+        // so the CBC stream stays in sync for the next message.
+        assert!(tx.seal(&vec![0u8; MAX_MESSAGE + 1]).is_err());
+        assert_eq!(tx.seq, 0);
+        // The largest body that fits still produces a well-formed record: the
+        // ciphertext length must survive the u16 field untruncated.
+        let biggest = vec![0x5A; MAX_MESSAGE];
+        let rec = tx.seal(&biggest).unwrap();
+        assert_eq!(rec.len(), 2 + MAX_CT_LEN);
+        assert_eq!(u16::from_be_bytes([rec[0], rec[1]]) as usize, MAX_CT_LEN);
+        assert_eq!(tx.seq, 1);
+        let mut cur = io::Cursor::new(rec);
+        assert!(matches!(rx.read(&mut cur).unwrap(), Opened::Message(m) if m == biggest));
     }
 
     #[test]

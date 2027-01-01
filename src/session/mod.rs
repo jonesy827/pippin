@@ -37,7 +37,7 @@ use crate::proto::auth::AuthError;
 use crate::proto::handshake::{self, ConnectParams, SessionMode};
 use crate::proto::messages::{self, DisplayRequest};
 use crate::proto::offers::{MediaOffer, OfferOptions};
-use crate::proto::record::RecordSealer;
+use crate::proto::record::{MAX_MESSAGE, RecordSealer};
 use crate::rtp::stats::ReceiverStats;
 use crate::video::decoder::{DecoderKind, Picture};
 
@@ -187,10 +187,32 @@ pub struct Control {
 
 impl Control {
     pub fn send(&self, msg: &[u8]) {
+        self.send_records(std::iter::once(msg));
+    }
+
+    /// The pasteboard header gives the length across all records.
+    pub fn send_chunked(&self, msg: &[u8]) {
+        self.send_records(msg.chunks(MAX_MESSAGE));
+    }
+
+    fn send_records<'a>(&self, records: impl Iterator<Item = &'a [u8]>) {
+        // Keep input and other messages out of a pasteboard's continuations.
         let mut w = self.writer.lock();
-        let rec = w.1.seal(msg);
-        if let Err(e) = w.0.write_all(&rec) {
-            tracing::debug!("control send failed: {e}");
+        for msg in records {
+            let rec = match w.1.seal(msg) {
+                Ok(rec) => rec,
+                Err(e) => {
+                    tracing::warn!("control message dropped: {e}");
+                    return;
+                }
+            };
+            if let Err(e) = w.0.write_all(&rec) {
+                tracing::debug!("control send failed: {e}");
+                // A partial write leaves the peer expecting the rest of this
+                // record. Don't let later input get appended to it.
+                let _ = w.0.shutdown(std::net::Shutdown::Both);
+                return;
+            }
         }
     }
 

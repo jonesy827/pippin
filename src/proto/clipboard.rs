@@ -18,8 +18,8 @@ const HEADER_LEN: usize = 16;
 const UTF8_TEXT: &str = "public.utf8-plain-text";
 const PNG: &str = "public.png";
 const TIFF: &str = "public.tiff";
-/// Refuse to inflate pasteboards beyond this size.
-const MAX_INFLATED: u64 = 64 << 20;
+/// Bound both the compressed payload and the inflated archive on receive.
+const MAX_RECEIVE: usize = 64 << 20;
 
 pub fn enable_auto_pasteboard() -> Vec<u8> {
     vec![0x15, 0, 0, 1, 0, 0, 0, 0]
@@ -66,33 +66,47 @@ fn send_items(items: &[(&str, &[u8])]) -> Vec<u8> {
 }
 
 /// Stitches multi-record 0x1f messages back together.
+///
+/// Continuations have no type tag. Even when discarding a pasteboard we must
+/// consume its declared payload before dispatch can look for another message.
 #[derive(Default)]
 pub struct Reassembler {
     buf: Vec<u8>,
-    expected: usize,
+    /// Payload bytes still to consume. An empty buffer with bytes remaining
+    /// means we are skipping, without allocating space for the payload.
+    remaining: usize,
 }
 
 impl Reassembler {
     pub fn in_progress(&self) -> bool {
-        !self.buf.is_empty()
+        self.remaining != 0 || !self.buf.is_empty()
     }
 
-    /// Feeds one record body. Returns the complete message once all of its
-    /// compressed payload has arrived.
-    pub fn feed(&mut self, msg: &[u8]) -> Option<Vec<u8>> {
-        if self.buf.is_empty() {
-            if msg.len() < HEADER_LEN || msg[0] != 0x1f {
+    /// Feed one record body, including any part of the header it carries.
+    pub fn feed(&mut self, mut msg: &[u8]) -> Option<Vec<u8>> {
+        if self.remaining == 0 {
+            if self.buf.is_empty() && msg.first() != Some(&0x1f) {
                 return None;
             }
-            self.expected = HEADER_LEN + be32(msg, 12) as usize;
+            let n = msg.len().min(HEADER_LEN - self.buf.len());
+            self.buf.extend_from_slice(&msg[..n]);
+            if self.buf.len() < HEADER_LEN {
+                return None;
+            }
+            msg = &msg[n..];
+            self.remaining = be32(&self.buf, 12) as usize;
+            if self.remaining > MAX_RECEIVE || be32(&self.buf, 8) as usize > MAX_RECEIVE {
+                tracing::warn!("skipping oversized pasteboard (limit {MAX_RECEIVE} bytes)");
+                self.buf.clear();
+            }
         }
-        self.buf.extend_from_slice(msg);
-        if self.buf.len() >= self.expected {
-            let mut full = std::mem::take(&mut self.buf);
-            full.truncate(self.expected);
-            return Some(full);
+        let n = msg.len().min(self.remaining);
+        self.remaining -= n;
+        if self.buf.is_empty() {
+            return None;
         }
-        None
+        self.buf.extend_from_slice(&msg[..n]);
+        (self.remaining == 0).then(|| std::mem::take(&mut self.buf))
     }
 }
 
@@ -152,12 +166,15 @@ pub fn content_from_message(full: &[u8]) -> Option<Content> {
     let mut raw = Vec::new();
     // A sync-flushed stream has no end marker; read until input runs out and
     // keep whatever inflated cleanly.
-    let mut dec = flate2::read::ZlibDecoder::new(compressed).take(MAX_INFLATED);
-    if let Err(e) = dec.read_to_end(&mut raw)
-        && raw.is_empty() {
-            tracing::warn!("clipboard inflate failed: {e}");
-            return None;
-        }
+    let mut dec = flate2::read::ZlibDecoder::new(compressed).take(MAX_RECEIVE as u64 + 1);
+    if dec.read_to_end(&mut raw).is_err() && raw.is_empty() {
+        tracing::warn!("clipboard inflate failed");
+        return None;
+    }
+    if raw.len() > MAX_RECEIVE {
+        tracing::warn!("inflated pasteboard exceeds {MAX_RECEIVE} bytes");
+        return None;
+    }
     let mut items = parse_items(&raw)?;
     if let Some(text) = text_from_items(&items) {
         return Some(Content::Text(text));
@@ -167,10 +184,7 @@ pub fn content_from_message(full: &[u8]) -> Option<Content> {
             return Some(Content::Image { tiff, data: items.swap_remove(i).data });
         }
     }
-    tracing::debug!(
-        utis = ?items.iter().map(|i| i.uti.as_str()).collect::<Vec<_>>(),
-        "pasteboard has no text or image flavor"
-    );
+    tracing::debug!("pasteboard has no text or image flavor");
     None
 }
 
@@ -241,5 +255,80 @@ mod tests {
         msg.extend_from_slice(&(z.get_ref().len() as u32).to_be_bytes());
         msg.extend_from_slice(z.get_ref());
         assert_eq!(text_from_message(&msg), None);
+    }
+
+    #[test]
+    fn oversized_pasteboard_is_drained_without_buffering() {
+        let mut msg = vec![0x1f, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        msg.extend_from_slice(&u32::MAX.to_be_bytes());
+        msg.extend_from_slice(&[0u8; 8]);
+        let mut r = Reassembler::default();
+        assert!(r.feed(&msg).is_none());
+        assert!(r.in_progress());
+        assert!(r.buf.is_empty());
+        // Even a continuation that looks like a complete paste isn't a new message.
+        assert!(r.feed(&send_text("still payload")).is_none());
+        assert!(r.in_progress());
+        assert!(r.buf.is_empty());
+    }
+
+    #[test]
+    fn discarding_ends_at_the_declared_length() {
+        let mut msg = send_text("too large to inflate");
+        msg[8..12].copy_from_slice(&u32::MAX.to_be_bytes());
+        let mut r = Reassembler::default();
+        assert!(r.feed(&msg[..HEADER_LEN + 2]).is_none());
+        assert!(r.buf.is_empty());
+        assert!(r.feed(&msg[HEADER_LEN + 2..msg.len() - 1]).is_none());
+        assert!(r.in_progress());
+        assert!(r.feed(&msg[msg.len() - 1..]).is_none());
+        assert!(!r.in_progress());
+        let next = send_text("next");
+        assert_eq!(r.feed(&next), Some(next));
+    }
+
+    #[test]
+    fn a_short_first_record_keeps_its_continuations() {
+        let msg = send_text("across a header boundary");
+        for split in 1..msg.len() {
+            let mut r = Reassembler::default();
+            assert!(r.feed(&msg[..split]).is_none());
+            assert!(r.in_progress());
+            assert_eq!(r.feed(&msg[split..]).as_deref(), Some(msg.as_slice()));
+            assert!(!r.in_progress());
+        }
+    }
+
+    /// The client sends a large pasteboard by splitting it into records of at
+    /// most `MAX_MESSAGE`. The split must be exactly the shape this client
+    /// reassembles, because that is the shape the host has to accept too.
+    #[test]
+    fn split_at_record_limit_reassembles() {
+        // Incompressible on purpose: the point is a pasteboard whose *encoded*
+        // size needs several records, not one that zlib squeezes into one.
+        use rand::{RngCore, SeedableRng};
+        let mut png = vec![0; 200_000];
+        rand::rngs::StdRng::seed_from_u64(42).fill_bytes(&mut png);
+        let msg = send_png(&png);
+        assert!(msg.len() > crate::proto::record::MAX_MESSAGE, "must need several records");
+        let mut r = Reassembler::default();
+        let mut out = None;
+        let mut n = 0;
+        for chunk in msg.chunks(crate::proto::record::MAX_MESSAGE) {
+            n += 1;
+            assert!(out.is_none(), "completed before the last record");
+            out = r.feed(chunk);
+        }
+        assert!(n >= 2);
+        let full = out.expect("complete after the last record");
+        assert_eq!(content_from_message(&full), Some(Content::Image { tiff: false, data: png }));
+    }
+
+    #[test]
+    fn unsupported_flavors_are_ignored() {
+        let other = ("com.example.other", b"opaque".as_slice());
+        assert_eq!(content_from_message(&send_items(&[other])), None);
+        let msg = send_items(&[other, (PNG, b"\x89PNG")]);
+        assert_eq!(content_from_message(&msg), Some(Content::Image { tiff: false, data: b"\x89PNG".to_vec() }));
     }
 }

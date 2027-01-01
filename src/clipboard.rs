@@ -17,13 +17,13 @@ use std::time::Duration;
 use crossbeam_channel::{Receiver, RecvTimeoutError};
 
 use crate::proto::clipboard::{Content, send_png, send_text};
+use crate::proto::record::MAX_MESSAGE;
 use crate::session::{Control, Shared};
 
 const POLL: Duration = Duration::from_millis(500);
-/// Larger texts are not mirrored to the host.
+/// The control writer also carries keyboard and pointer input. Bound both
+/// the work of encoding a paste and the time spent holding that writer.
 const MAX_SEND: usize = 8 << 20;
-/// Larger encoded images are not mirrored to the host.
-const MAX_SEND_IMAGE: usize = 32 << 20;
 const PNG_MIME: &str = "image/png";
 
 fn normalize(s: &str) -> String {
@@ -44,6 +44,31 @@ impl Value {
             Value::Png(p) => (1u8, p).hash(&mut h),
         }
         h.finish()
+    }
+
+    fn encode_for_host(&self) -> Option<Vec<u8>> {
+        let (kind, raw) = match self {
+            Self::Text(t) => ("text", t.len()),
+            Self::Png(p) => ("image", p.len()),
+        };
+        if raw > MAX_SEND {
+            tracing::warn!("local clipboard {kind} too large to share ({raw} bytes, limit {MAX_SEND})");
+            return None;
+        }
+        let msg = match self {
+            Self::Text(t) => send_text(t),
+            Self::Png(p) => send_png(p),
+        };
+        if msg.len() > MAX_SEND {
+            tracing::warn!("encoded clipboard {kind} too large to share ({} bytes, limit {MAX_SEND})", msg.len());
+            return None;
+        }
+        tracing::debug!(
+            "sending local clipboard {kind} to host ({raw} bytes, {} encoded, {} record(s))",
+            msg.len(),
+            msg.len().div_ceil(MAX_MESSAGE)
+        );
+        Some(msg)
     }
 }
 
@@ -96,8 +121,8 @@ fn host_value(content: Content) -> Option<Value> {
         Content::Image { tiff: false, data } => Some(Value::Png(data)),
         Content::Image { tiff: true, data } => match tiff_to_png(&data) {
             Ok(png) => Some(Value::Png(png)),
-            Err(e) => {
-                tracing::warn!("host clipboard image unreadable: {e}");
+            Err(_) => {
+                tracing::warn!("host clipboard image unreadable ({} bytes)", data.len());
                 None
             }
         },
@@ -139,7 +164,7 @@ impl Local {
         }
         let (mut pipe, _) = get_contents(ClipboardType::Regular, Seat::Unspecified, MimeType::Specific(PNG_MIME)).ok()?;
         let mut png = Vec::new();
-        pipe.by_ref().take(MAX_SEND_IMAGE as u64 + 1).read_to_end(&mut png).ok()?;
+        pipe.by_ref().take(MAX_SEND as u64 + 1).read_to_end(&mut png).ok()?;
         Some(Value::Png(png))
     }
 
@@ -168,8 +193,8 @@ impl Local {
 pub(crate) fn run(shared: Arc<Shared>, control: Arc<Control>, remote: Receiver<Content>) {
     let clip = match arboard::Clipboard::new() {
         Ok(c) => c,
-        Err(e) => {
-            tracing::warn!("local clipboard unavailable, clipboard sharing disabled: {e}");
+        Err(_) => {
+            tracing::warn!("local clipboard unavailable, clipboard sharing disabled");
             // Keep draining so the control reader never blocks.
             while !shared.is_stopped() {
                 let _ = remote.recv_timeout(POLL);
@@ -192,7 +217,7 @@ pub(crate) fn run(shared: Arc<Shared>, control: Arc<Control>, remote: Receiver<C
                 if let Some(v) = host_value(content)
                     && mirror.remote_changed(v.fingerprint()) {
                         match local.write(&v) {
-                            Err(e) => tracing::warn!("setting local clipboard failed: {e}"),
+                            Err(_) => tracing::warn!("setting local clipboard failed"),
                             Ok(()) => tracing::debug!("local clipboard updated from host"),
                         }
                     }
@@ -206,21 +231,8 @@ pub(crate) fn run(shared: Arc<Shared>, control: Arc<Control>, remote: Receiver<C
         if empty || !mirror.local_changed(v.fingerprint()) {
             continue;
         }
-        match &v {
-            Value::Text(t) if t.len() > MAX_SEND => {
-                tracing::info!("local clipboard text too large to share ({} bytes)", t.len())
-            }
-            Value::Png(p) if p.len() > MAX_SEND_IMAGE => {
-                tracing::info!("local clipboard image too large to share ({} bytes)", p.len())
-            }
-            Value::Text(t) => {
-                tracing::debug!("sending local clipboard text to host ({} bytes)", t.len());
-                control.send(&send_text(t));
-            }
-            Value::Png(p) => {
-                tracing::debug!("sending local clipboard image to host ({} bytes)", p.len());
-                control.send(&send_png(p));
-            }
+        if let Some(msg) = v.encode_for_host() {
+            control.send_chunked(&msg);
         }
     }
 }
@@ -231,6 +243,20 @@ mod tests {
 
     fn fp(s: &str) -> u64 {
         Value::Text(normalize(s)).fingerprint()
+    }
+
+    #[test]
+    fn outgoing_limit_applies_before_and_after_encoding() {
+        assert_eq!(MAX_SEND, 8 * 1024 * 1024);
+        assert!(Value::Text("x".repeat(MAX_SEND + 1)).encode_for_host().is_none());
+        assert!(Value::Png(vec![0; MAX_SEND + 1]).encode_for_host().is_none());
+        assert!(Value::Text("x".repeat(MAX_SEND)).encode_for_host().is_some());
+
+        // Compression and the header push an incompressible value over the limit.
+        use rand::{RngCore, SeedableRng};
+        let mut bytes = vec![0; MAX_SEND];
+        rand::rngs::StdRng::seed_from_u64(7).fill_bytes(&mut bytes);
+        assert!(Value::Png(bytes).encode_for_host().is_none());
     }
 
     #[test]
